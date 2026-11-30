@@ -1,0 +1,188 @@
+package com.example.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface AppDao {
+
+    @Query("SELECT * FROM app_settings WHERE id = 1")
+    fun observeSettings(): Flow<AppSettingsEntity?>
+
+    @Query("SELECT * FROM app_settings WHERE id = 1")
+    suspend fun getSettingsOnce(): AppSettingsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSettings(settings: AppSettingsEntity)
+
+    @Query("UPDATE app_settings SET lastReminderCheckMillis = :millis WHERE id = 1")
+    suspend fun updateLastReminderCheckMillis(millis: Long)
+
+    @Query("SELECT * FROM budget_positions ORDER BY priority ASC")
+    fun observePositions(): Flow<List<PositionEntity>>
+
+    @Query("SELECT * FROM budget_positions ORDER BY priority ASC")
+    suspend fun getPositionsOnce(): List<PositionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPositions(positions: List<PositionEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPosition(position: PositionEntity)
+
+    @Query("DELETE FROM budget_positions WHERE id = :posId")
+    suspend fun deletePositionById(posId: String)
+
+    @Query("DELETE FROM budget_positions")
+    suspend fun deleteAllPositions()
+
+    @Query("SELECT * FROM daily_history ORDER BY createdAtMillis DESC")
+    fun observeHistory(): Flow<List<HistoryEntryEntity>>
+
+    @Query("SELECT * FROM daily_history ORDER BY createdAtMillis DESC")
+    suspend fun getHistoryOnce(): List<HistoryEntryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHistoryEntry(entry: HistoryEntryEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHistoryEntries(entries: List<HistoryEntryEntity>)
+
+    @Query("DELETE FROM daily_history WHERE id = :entryId")
+    suspend fun deleteHistoryEntryById(entryId: String)
+
+    @Query("DELETE FROM daily_history")
+    suspend fun deleteAllHistory()
+
+    // ==================== EXPENSES ====================
+
+    @Query("SELECT * FROM expenses ORDER BY createdAtMillis DESC")
+    fun observeExpenses(): Flow<List<ExpenseEntity>>
+
+    @Query("SELECT * FROM expenses ORDER BY createdAtMillis DESC")
+    suspend fun getExpensesOnce(): List<ExpenseEntity>
+
+    @Query("SELECT * FROM expenses WHERE id = :expenseId")
+    suspend fun getExpenseById(expenseId: String): ExpenseEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertExpense(expense: ExpenseEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertExpenses(expenses: List<ExpenseEntity>)
+
+    @Query("DELETE FROM expenses WHERE id = :expenseId")
+    suspend fun deleteExpenseById(expenseId: String)
+
+    @Query("DELETE FROM expenses")
+    suspend fun deleteAllExpenses()
+
+    // ==================== REMINDERS ====================
+
+    @Query("SELECT * FROM reminders ORDER BY tanggalJatuhTempo ASC, jam ASC")
+    fun observeReminders(): Flow<List<ReminderEntity>>
+
+    @Query("SELECT * FROM reminders")
+    suspend fun getRemindersOnce(): List<ReminderEntity>
+
+    @Query("SELECT * FROM reminders WHERE id = :reminderId")
+    suspend fun getReminderById(reminderId: String): ReminderEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertReminder(reminder: ReminderEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertReminders(reminders: List<ReminderEntity>)
+
+    @Query("DELETE FROM reminders WHERE id = :reminderId")
+    suspend fun deleteReminderById(reminderId: String)
+
+    @Query("DELETE FROM reminders")
+    suspend fun deleteAllReminders()
+
+    // ==================== CATATAN PENGELUARAN HARIAN & KATEGORI ====================
+
+    @Query("SELECT * FROM expense_categories ORDER BY isSystemPos ASC, bawaan DESC, nama ASC")
+    fun observeExpenseCategories(): Flow<List<ExpenseCategoryEntity>>
+
+    @Query("SELECT * FROM expense_categories ORDER BY isSystemPos ASC, bawaan DESC, nama ASC")
+    suspend fun getExpenseCategoriesOnce(): List<ExpenseCategoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertExpenseCategory(category: ExpenseCategoryEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertExpenseCategories(categories: List<ExpenseCategoryEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMissingExpenseCategories(categories: List<ExpenseCategoryEntity>)
+
+    @Query("DELETE FROM expense_categories WHERE id = :categoryId")
+    suspend fun deleteExpenseCategoryById(categoryId: String)
+
+    @Query("DELETE FROM expense_categories")
+    suspend fun deleteAllExpenseCategories()
+
+    @Query("SELECT * FROM daily_expense_notes ORDER BY tanggal DESC, waktuDicatat DESC")
+    fun observeDailyExpenses(): Flow<List<DailyExpenseEntity>>
+
+    @Query("SELECT * FROM daily_expense_notes ORDER BY tanggal DESC, waktuDicatat DESC")
+    suspend fun getDailyExpensesOnce(): List<DailyExpenseEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDailyExpense(expense: DailyExpenseEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDailyExpenses(expenses: List<DailyExpenseEntity>)
+
+    @Query("DELETE FROM daily_expense_notes WHERE id = :expenseId")
+    suspend fun deleteDailyExpenseById(expenseId: String)
+
+    @Query("DELETE FROM daily_expense_notes WHERE linkedPosExpenseId = :posExpenseId")
+    suspend fun deleteDailyExpenseByLinkedPosExpenseId(posExpenseId: String)
+
+    @Query("UPDATE daily_expense_notes SET kategoriId = :targetCategoryId WHERE kategoriId = :oldCategoryId")
+    suspend fun reassignDailyExpenseCategory(oldCategoryId: String, targetCategoryId: String)
+
+    @Query("DELETE FROM daily_expense_notes")
+    suspend fun deleteAllDailyExpenses()
+
+    @Transaction
+    suspend fun replaceAllData(
+        settings: AppSettingsEntity,
+        positions: List<PositionEntity>,
+        history: List<HistoryEntryEntity>,
+        reminders: List<ReminderEntity> = emptyList(),
+        expenses: List<ExpenseEntity> = emptyList(),
+        expenseCategories: List<ExpenseCategoryEntity> = emptyList(),
+        dailyExpenses: List<DailyExpenseEntity> = emptyList()
+    ) {
+        deleteAllHistory()
+        deleteAllPositions()
+        deleteAllReminders()
+        deleteAllExpenses()
+        deleteAllDailyExpenses()
+        deleteAllExpenseCategories()
+        upsertSettings(settings)
+        upsertPositions(positions)
+        if (history.isNotEmpty()) {
+            upsertHistoryEntries(history)
+        }
+        if (reminders.isNotEmpty()) {
+            upsertReminders(reminders)
+        }
+        if (expenses.isNotEmpty()) {
+            upsertExpenses(expenses)
+        }
+        if (expenseCategories.isNotEmpty()) {
+            upsertExpenseCategories(expenseCategories)
+        }
+        if (dailyExpenses.isNotEmpty()) {
+            upsertDailyExpenses(dailyExpenses)
+        }
+    }
+}

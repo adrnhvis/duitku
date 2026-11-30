@@ -1,0 +1,504 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.domain.AllocationEngine
+import com.example.domain.DailyExpenseEngine
+import com.example.domain.model.DailyExpenseRecord
+import com.example.domain.model.DailyExpenseType
+import com.example.domain.model.ExpenseCategory
+import com.example.ui.theme.LocalSemanticColors
+
+/**
+ * Komponen Bottom Sheet untuk mencatat atau mengubah Catatan Pengeluaran Harian.
+ * Mendukung keypad nominal besar dengan pemisah ribuan otomatis, saran otomatis nama
+ * beserta jenis/kategori/nominal terakhirnya, chip "Cepat" untuk nama yang sering dipakai,
+ * pilihan jenis besar ("Pribadi" / "Jualan"), chip kategori manual, dan pemilih tanggal.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun ExpenseSheet(
+    editingRecord: DailyExpenseRecord?,
+    categories: List<ExpenseCategory>,
+    existingRecords: List<DailyExpenseRecord>,
+    onDismiss: () -> Unit,
+    onSave: (
+        editId: String?,
+        nama: String,
+        nominal: Long,
+        jenis: DailyExpenseType,
+        kategoriId: String,
+        tanggal: String,
+        catatan: String
+    ) -> String?
+) {
+    val sem = LocalSemanticColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val manualCategories = remember(categories) {
+        DailyExpenseEngine.manualCategories(categories)
+    }
+    val categoryById = remember(categories) { categories.associateBy { it.id } }
+
+    val defaultCategoryId = remember(manualCategories) {
+        manualCategories.firstOrNull()?.id ?: DailyExpenseEngine.CAT_LAINNYA_ID
+    }
+
+    var nominalDigits by remember(editingRecord?.id) {
+        mutableStateOf(editingRecord?.nominal?.takeIf { it > 0L }?.toString() ?: "")
+    }
+    var nama by remember(editingRecord?.id) {
+        mutableStateOf(editingRecord?.nama ?: "")
+    }
+    var selectedJenis by remember(editingRecord?.id) {
+        mutableStateOf(
+            when (editingRecord?.jenis) {
+                DailyExpenseType.JUALAN -> DailyExpenseType.JUALAN
+                else -> DailyExpenseType.PRIBADI
+            }
+        )
+    }
+    var selectedKategoriId by remember(editingRecord?.id, manualCategories) {
+        val candidate = editingRecord?.kategoriId
+        mutableStateOf(
+            if (candidate != null && manualCategories.any { it.id == candidate }) {
+                candidate
+            } else {
+                defaultCategoryId
+            }
+        )
+    }
+    var selectedDateIso by remember(editingRecord?.id) {
+        mutableStateOf(editingRecord?.tanggal ?: AllocationEngine.todayIso())
+    }
+    var catatan by remember(editingRecord?.id) {
+        mutableStateOf(editingRecord?.catatan ?: "")
+    }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var showDatePicker by remember { mutableStateOf(false) }
+
+    val frequentNames = remember(existingRecords) {
+        DailyExpenseEngine.buildFrequentQuickNames(existingRecords)
+    }
+    val typingSuggestions = remember(existingRecords, nama) {
+        if (editingRecord == null) {
+            DailyExpenseEngine.buildNameSuggestions(existingRecords, nama)
+        } else {
+            emptyList()
+        }
+    }
+
+    if (showDatePicker) {
+        IsoDatePickerDialog(
+            initialIsoDate = selectedDateIso,
+            onDismiss = { showDatePicker = false },
+            onDateSelected = { picked ->
+                selectedDateIso = picked
+                showDatePicker = false
+            }
+        )
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (editingRecord == null) "Catat Pengeluaran" else "Ubah Pengeluaran",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Tutup")
+                }
+            }
+
+            // Nominal besar dengan keypad angka dan pemisah ribuan otomatis
+            MoneyInput(
+                valueDigits = nominalDigits,
+                onValueDigitsChange = {
+                    nominalDigits = it
+                    errorMsg = null
+                },
+                label = "Nominal (Rp)",
+                isLarge = true,
+                imeAction = ImeAction.Next,
+                modifier = Modifier.testTag("expense_sheet_nominal_input")
+            )
+
+            // Nama pengeluaran
+            OutlinedTextField(
+                value = nama,
+                onValueChange = {
+                    nama = it
+                    errorMsg = null
+                },
+                label = { Text("Nama pengeluaran") },
+                placeholder = { Text("Contoh: Nasi goreng, Es teh, Bensin") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("expense_sheet_name_input"),
+                shape = MaterialTheme.shapes.small
+            )
+
+            // Saran otomatis saat mengetik nama
+            if (typingSuggestions.isNotEmpty()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, sem.cardBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("expense_sheet_suggestions_box")
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        typingSuggestions.forEachIndexed { idx, suggestion ->
+                            val catName = categoryById[suggestion.kategoriId]?.nama ?: "Lainnya"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable {
+                                        nama = suggestion.nama
+                                        selectedJenis = if (suggestion.jenis == DailyExpenseType.JUALAN) {
+                                            DailyExpenseType.JUALAN
+                                        } else {
+                                            DailyExpenseType.PRIBADI
+                                        }
+                                        if (manualCategories.any { it.id == suggestion.kategoriId }) {
+                                            selectedKategoriId = suggestion.kategoriId
+                                        }
+                                        nominalDigits = suggestion.nominalTerakhir.toString()
+                                        errorMsg = null
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag("expense_suggestion_item_$idx"),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.History,
+                                        contentDescription = null,
+                                        tint = sem.mutedText,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column {
+                                        Text(
+                                            text = suggestion.nama,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "${suggestion.jenis.label} • $catName",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = sem.mutedText
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                MoneyText(
+                                    text = AllocationEngine.formatRupiah(suggestion.nominalTerakhir),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontSize = 14.sp
+                                )
+                            }
+                            if (idx < typingSuggestions.lastIndex) {
+                                HorizontalDivider(color = sem.cardBorder.copy(alpha = 0.6f))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Chip "Cepat" untuk nama yang sering dipakai
+            if (editingRecord == null && frequentNames.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Cepat",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        frequentNames.forEach { quick ->
+                            AssistChip(
+                                onClick = {
+                                    nama = quick.nama
+                                    selectedJenis = if (quick.jenis == DailyExpenseType.JUALAN) {
+                                        DailyExpenseType.JUALAN
+                                    } else {
+                                        DailyExpenseType.PRIBADI
+                                    }
+                                    if (manualCategories.any { it.id == quick.kategoriId }) {
+                                        selectedKategoriId = quick.kategoriId
+                                    }
+                                    nominalDigits = quick.nominalTerakhir.toString()
+                                    errorMsg = null
+                                },
+                                label = {
+                                    Text(
+                                        text = "${quick.nama} (${AllocationEngine.formatRupiah(quick.nominalTerakhir)})",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Pilihan Jenis: dua tombol besar "Pribadi" / "Jualan"
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Jenis Pengeluaran",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    listOf(DailyExpenseType.PRIBADI, DailyExpenseType.JUALAN).forEach { type ->
+                        val isSelected = selectedJenis == type
+                        Surface(
+                            onClick = { selectedJenis = type },
+                            shape = MaterialTheme.shapes.small,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            border = BorderStroke(
+                                width = if (isSelected) 2.dp else 1.dp,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    sem.cardBorder
+                                }
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 52.dp)
+                                .testTag("expense_type_${type.key}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
+                                Text(
+                                    text = type.label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Kategori berupa chip (kategori sistem "Pembayaran Pos" tidak ikut ditampilkan)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Kategori",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    manualCategories.forEach { cat ->
+                        val selected = selectedKategoriId == cat.id
+                        FilterChip(
+                            selected = selected,
+                            onClick = { selectedKategoriId = cat.id },
+                            label = { Text(cat.nama) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("expense_category_chip_${cat.id}")
+                        )
+                    }
+                }
+            }
+
+            // Tanggal default "Hari ini" + tautan "Ubah tanggal"
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.CalendarToday,
+                        contentDescription = null,
+                        tint = sem.mutedText,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = AllocationEngine.formatFriendlyDate(selectedDateIso),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                TextButton(
+                    onClick = { showDatePicker = true },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("expense_sheet_change_date_button"),
+                    contentPadding = PaddingValues(horizontal = 12.dp)
+                ) {
+                    Text("Ubah tanggal", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+
+            // Catatan opsional
+            OutlinedTextField(
+                value = catatan,
+                onValueChange = { catatan = it },
+                label = { Text("Catatan (opsional)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.small
+            )
+
+            errorMsg?.let { msg ->
+                AlertBanner(tone = BannerTone.Danger) {
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            Button(
+                onClick = {
+                    val amount = nominalDigits.toLongOrNull() ?: 0L
+                    val err = onSave(
+                        editingRecord?.id,
+                        nama,
+                        amount,
+                        selectedJenis,
+                        selectedKategoriId,
+                        selectedDateIso,
+                        catatan
+                    )
+                    if (err != null) {
+                        errorMsg = err
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("expense_sheet_save_button"),
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Text("Simpan", style = MaterialTheme.typography.titleMedium)
+            }
+        }
+    }
+}

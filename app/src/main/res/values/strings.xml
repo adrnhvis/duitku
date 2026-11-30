@@ -1,0 +1,55 @@
+<resources>
+    <string name="app_name">Atur Duit</string>
+    <string name="app_subtitle">Pembagi pendapatan otomatis berdasarkan prioritas kebutuhan</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Beranda</string>
+    <string name="nav_positions">Pos</string>
+    <string name="nav_reminders">Pengingat</string>
+    <string name="nav_reports">Laporan</string>
+    <string name="nav_settings">Pengaturan</string>
+
+    <!-- Beranda -->
+    <string name="label_daily_target">Target hari ini</string>
+    <string name="label_buffer_fund">Dana Penyangga</string>
+    <string name="helper_buffer_fund">cadangan untuk hari sepi</string>
+    <string name="label_running_shortfall">Kurang yang Belum Ditutup</string>
+    <string name="btn_cover_from_buffer">Tutup kekurangan dari penyangga</string>
+    <string name="label_today_income">Pendapatan hari ini</string>
+    <string name="label_change_date">Ubah tanggal</string>
+    <string name="btn_divide_now">Bagi Sekarang</string>
+    <string name="card_allocation_result">Hasil Pembagian</string>
+    <string name="status_enough">Cukup</string>
+    <string name="status_short">Kurang</string>
+
+    <!-- Pos -->
+    <string name="card_positions_title">Pos Harian</string>
+    <string name="btn_mark_used">Catat Pemakaian</string>
+    <string name="btn_add_pos">+ Tambah Pos</string>
+
+    <!-- Laporan -->
+    <string name="tab_history">Riwayat</string>
+    <string name="tab_summary">Ringkasan</string>
+    <string name="card_history_title">Riwayat Pendapatan Harian</string>
+    <string name="history_empty">Belum ada catatan pendapatan harian. Mulai catat di Beranda.</string>
+    <string name="card_summary_title">Ringkasan Bulanan</string>
+    <string name="label_select_month">Pilih Bulan</string>
+    <string name="label_total_income">Total Pendapatan</string>
+    <string name="label_avg_daily">Rata-rata Harian</string>
+    <string name="label_enough_days">Hari Cukup</string>
+    <string name="label_short_days">Hari Kurang</string>
+
+    <!-- Pengaturan -->
+    <string name="section_finance">Keuangan</string>
+    <string name="section_notifications">Notifikasi</string>
+    <string name="section_security">Keamanan</string>
+    <string name="section_data">Data</string>
+    <string name="section_advanced">Lanjutan</string>
+    <string name="btn_save_settings">Simpan Pengaturan</string>
+    <string name="btn_export_json">Ekspor JSON</string>
+    <string name="btn_export_csv">Ekspor CSV</string>
+    <string name="btn_import_json">Impor Cadangan JSON</string>
+    <string name="btn_reset_data">Reset ke Data Awal</string>
+    <string name="card_logic_test">Uji Logika Otomatis</string>
+    <string name="btn_run_tests">Jalankan Pengujian Logika</string>
+</resources>

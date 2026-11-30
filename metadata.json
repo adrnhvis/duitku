@@ -1,0 +1,6 @@
+{
+  "name": "Atur Duit",
+  "description": "Pengatur pembagian pendapatan harian otomatis berdasarkan prioritas kebutuhan untuk pedagang dan pekerja harian.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
