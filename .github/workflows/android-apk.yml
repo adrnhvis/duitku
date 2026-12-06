@@ -25,18 +25,15 @@ jobs:
           java-version: '17'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android SDK Licenses
-        run: |
-          yes | sdkmanager --licenses || true
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ''
 
       - name: Install Android SDK
         run: |
-          sdkmanager --verbose --install \
+          sdkmanager --install \
             "platforms;android-36-ext1" \
-            "build-tools;36.0.0" \
-            "platform-tools"
+            "build-tools;36.0.0"
 
       - name: Grant Gradle permission
         run: chmod +x gradlew
