@@ -133,6 +133,9 @@ interface AppDao {
     @Query("SELECT * FROM daily_expense_notes ORDER BY tanggal DESC, waktuDicatat DESC")
     suspend fun getDailyExpensesOnce(): List<DailyExpenseEntity>
 
+    @Query("SELECT * FROM daily_expense_notes WHERE id = :expenseId")
+    suspend fun getDailyExpenseById(expenseId: String): DailyExpenseEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertDailyExpense(expense: DailyExpenseEntity)
 

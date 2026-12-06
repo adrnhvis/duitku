@@ -88,7 +88,8 @@ fun ExpensesScreen(
         kategoriId: String,
         tanggal: String,
         catatan: String,
-        fromTemplateId: String?
+        fromTemplateId: String?,
+        sumberPosId: String?
     ) -> String?,
     onDeleteDailyExpense: (String) -> Unit,
     onOpenCategorySettings: () -> Unit = {},
@@ -182,13 +183,15 @@ fun ExpensesScreen(
             editingRecord = editingRecord,
             categories = uiState.expenseCategories,
             existingRecords = uiState.dailyExpenses,
+            bufferBalance = uiState.snapshot.bufferBalance,
+            jajanBalance = uiState.snapshot.jajanBalance,
             prefillTemplate = activeTpl,
             onDismiss = {
                 showCreateSheet = false
                 editingRecord = null
                 prefillTemplate = null
             },
-            onSave = { editId, nama, nominal, jenis, kategoriId, tanggal, catatan ->
+            onSave = { editId, nama, nominal, jenis, kategoriId, tanggal, catatan, sumberPosId ->
                 val err = onSaveDailyExpense(
                     editId,
                     nama,
@@ -197,7 +200,8 @@ fun ExpensesScreen(
                     kategoriId,
                     tanggal,
                     catatan,
-                    activeTpl?.id
+                    activeTpl?.id,
+                    sumberPosId
                 )
                 if (err == null) {
                     showCreateSheet = false

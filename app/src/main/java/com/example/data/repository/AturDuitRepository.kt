@@ -31,6 +31,8 @@ import com.example.domain.model.DailyHistoryEntry
 import com.example.domain.model.DailyNote
 import com.example.domain.model.NoteCategory
 import com.example.domain.model.NoteChecklistItem
+import com.example.domain.model.DebtInitialCashMode
+import com.example.domain.model.DebtInitialCashOption
 import com.example.domain.model.DebtPaymentCashMode
 import com.example.domain.model.DebtPaymentCashOption
 import com.example.domain.model.ExpenseCategory
@@ -367,14 +369,68 @@ class AturDuitRepository(
         }
     }
 
-    // ==================== CATATAN PENGELUARAN HARIAN (MURNI CATATAN) ====================
+    // ==================== CATATAN PENGELUARAN HARIAN ====================
 
-    suspend fun saveDailyExpense(record: DailyExpenseRecord) {
-        database.withTransaction {
+    suspend fun saveDailyExpense(record: DailyExpenseRecord): String? {
+        return database.withTransaction {
+            val existingEntity = dao.getDailyExpenseById(record.id)
+            if (existingEntity != null && existingEntity.jenis == DailyExpenseType.POS.key) {
+                return@withTransaction "Catatan otomatis Dari Pos terkunci dan tidak dapat diubah."
+            }
+
+            val currentSettings = dao.getSettingsOnce()
+            var bufferBal = currentSettings?.bufferBalance ?: 0L
+            var jajanBal = currentSettings?.jajanBalance ?: 0L
+            var settingsDirty = false
+
+            // Jika sedang mengedit catatan manual yang sebelumnya memotong Penyangga/Jajan, kembalikan dulu saldo lama
+            if (existingEntity != null && existingEntity.linkedPosExpenseId == null) {
+                when (existingEntity.sumberPosId) {
+                    AllocationEngine.BUFFER_POS_ID -> {
+                        bufferBal += existingEntity.nominal
+                        settingsDirty = true
+                    }
+                    AllocationEngine.JAJAN_POS_ID -> {
+                        jajanBal += existingEntity.nominal
+                        settingsDirty = true
+                    }
+                }
+            }
+
+            val targetSourceId = record.sumberPosId?.takeIf { DailyExpenseEngine.isBalanceSource(it) }
+            when (targetSourceId) {
+                AllocationEngine.BUFFER_POS_ID -> {
+                    if (record.nominal > bufferBal) {
+                        val shortage = record.nominal - bufferBal
+                        return@withTransaction "Saldo Dana Penyangga tidak mencukupi (tersedia ${AllocationEngine.formatRupiah(bufferBal)}, kurang ${AllocationEngine.formatRupiah(shortage)})."
+                    }
+                    bufferBal -= record.nominal
+                    settingsDirty = true
+                }
+                AllocationEngine.JAJAN_POS_ID -> {
+                    if (record.nominal > jajanBal) {
+                        val shortage = record.nominal - jajanBal
+                        return@withTransaction "Saldo Jajan tidak mencukupi (tersedia ${AllocationEngine.formatRupiah(jajanBal)}, kurang ${AllocationEngine.formatRupiah(shortage)})."
+                    }
+                    jajanBal -= record.nominal
+                    settingsDirty = true
+                }
+            }
+
+            if (settingsDirty && currentSettings != null) {
+                dao.upsertSettings(
+                    currentSettings.copy(
+                        bufferBalance = bufferBal,
+                        jajanBalance = jajanBal
+                    )
+                )
+            }
+
             dao.insertMissingExpenseCategories(
                 DailyExpenseEngine.defaultCategories().map { it.toEntity() }
             )
-            dao.upsertDailyExpense(record.toEntity())
+            dao.upsertDailyExpense(record.copy(sumberPosId = targetSourceId).toEntity())
+            null
         }
     }
 
@@ -447,11 +503,36 @@ class AturDuitRepository(
 
     /**
      * Menghapus satu catatan pengeluaran harian.
-     * Murni menghapus catatan — TIDAK pernah mengubah saldo pos, Dana Penyangga, atau Jajan.
+     * - Catatan otomatis berjenis POS tidak mengubah saldo pos.
+     * - Catatan manual yang memotong Dana Penyangga atau Jajan otomatis mengembalikan saldonya.
+     * Mengembalikan nama sumber dana yang dikembalikan jika ada.
      */
-    suspend fun deleteDailyExpense(expenseId: String) {
-        database.withTransaction {
+    suspend fun deleteDailyExpense(expenseId: String): String? {
+        return database.withTransaction {
+            val existing = dao.getDailyExpenseById(expenseId) ?: return@withTransaction null
             dao.deleteDailyExpenseById(expenseId)
+            if (existing.jenis != DailyExpenseType.POS.key && existing.linkedPosExpenseId == null) {
+                val settings = dao.getSettingsOnce()
+                when (existing.sumberPosId) {
+                    AllocationEngine.BUFFER_POS_ID -> {
+                        if (settings != null) {
+                            dao.upsertSettings(
+                                settings.copy(bufferBalance = settings.bufferBalance + existing.nominal)
+                            )
+                        }
+                        return@withTransaction "Dana Penyangga"
+                    }
+                    AllocationEngine.JAJAN_POS_ID -> {
+                        if (settings != null) {
+                            dao.upsertSettings(
+                                settings.copy(jajanBalance = settings.jajanBalance + existing.nominal)
+                            )
+                        }
+                        return@withTransaction "Jajan"
+                    }
+                }
+            }
+            null
         }
     }
 
@@ -669,6 +750,82 @@ class AturDuitRepository(
         }
     }
 
+    data class InitialDebtCashResult(
+        val errorMessage: String? = null,
+        val affectedTargetName: String? = null
+    )
+
+    suspend fun saveReminderWithInitialCash(
+        item: ReminderItem,
+        cashOption: DebtInitialCashOption = DebtInitialCashOption()
+    ): InitialDebtCashResult {
+        return database.withTransaction {
+            val targetId = cashOption.targetPosId?.takeIf { it.isNotBlank() }
+            if (!item.jenis.isDebtOrReceivable ||
+                cashOption.mode == DebtInitialCashMode.RECORD_ONLY ||
+                targetId == null ||
+                item.nominalTotal <= 0L
+            ) {
+                dao.upsertReminder(item.toEntity())
+                return@withTransaction InitialDebtCashResult()
+            }
+
+            var targetName: String? = null
+            when {
+                item.jenis == ReminderType.HUTANG_SAYA &&
+                    cashOption.mode == DebtInitialCashMode.DEPOSIT_BALANCE -> {
+                    targetName = depositToTargetInTx(targetId, item.nominalTotal)
+                }
+                item.jenis == ReminderType.PIUTANG &&
+                    cashOption.mode == DebtInitialCashMode.DEDUCT_BALANCE -> {
+                    val settings = dao.getSettingsOnce()
+                    when (targetId) {
+                        AllocationEngine.BUFFER_POS_ID -> {
+                            val avail = settings?.bufferBalance ?: 0L
+                            if (item.nominalTotal > avail) {
+                                return@withTransaction InitialDebtCashResult(
+                                    errorMessage = "Saldo Dana Penyangga tidak mencukupi (tersedia ${AllocationEngine.formatRupiah(avail)})."
+                                )
+                            }
+                            if (settings != null) {
+                                dao.upsertSettings(settings.copy(bufferBalance = avail - item.nominalTotal))
+                            }
+                            targetName = "Dana Penyangga"
+                        }
+                        AllocationEngine.JAJAN_POS_ID -> {
+                            val avail = settings?.jajanBalance ?: 0L
+                            if (item.nominalTotal > avail) {
+                                return@withTransaction InitialDebtCashResult(
+                                    errorMessage = "Saldo Jajan tidak mencukupi (tersedia ${AllocationEngine.formatRupiah(avail)})."
+                                )
+                            }
+                            if (settings != null) {
+                                dao.upsertSettings(settings.copy(jajanBalance = avail - item.nominalTotal))
+                            }
+                            targetName = "Jajan"
+                        }
+                        else -> {
+                            val pos = dao.getPositionsOnce().find { it.id == targetId }
+                            if (pos == null) {
+                                return@withTransaction InitialDebtCashResult(errorMessage = "Pos tujuan tidak ditemukan.")
+                            }
+                            if (item.nominalTotal > pos.balance) {
+                                return@withTransaction InitialDebtCashResult(
+                                    errorMessage = "Saldo ${pos.name} tidak mencukupi (tersedia ${AllocationEngine.formatRupiah(pos.balance)})."
+                                )
+                            }
+                            dao.upsertPosition(pos.copy(balance = pos.balance - item.nominalTotal))
+                            targetName = pos.name
+                        }
+                    }
+                }
+            }
+
+            dao.upsertReminder(item.toEntity())
+            InitialDebtCashResult(errorMessage = null, affectedTargetName = targetName)
+        }
+    }
+
     suspend fun deleteReminder(reminderId: String) {
         database.withTransaction {
             dao.deleteReminderById(reminderId)
@@ -710,7 +867,8 @@ class AturDuitRepository(
         reminderId: String,
         amount: Long,
         dateIso: String,
-        cashOption: DebtPaymentCashOption = DebtPaymentCashOption()
+        cashOption: DebtPaymentCashOption = DebtPaymentCashOption(),
+        paymentNote: String = ""
     ): InstallmentPaymentOutcome? {
         if (amount <= 0L) return null
         val cleanDate = dateIso.ifBlank { AllocationEngine.todayIso() }
@@ -718,16 +876,6 @@ class AturDuitRepository(
             val entity = dao.getReminderById(reminderId) ?: return@withTransaction null
             val current = entity.toDomain()
             val wasIncomplete = current.status == ReminderStatus.BELUM
-            val updated = ReminderEngine.applyInstallmentPayment(current, amount, cleanDate)
-            dao.upsertReminder(updated.toEntity())
-
-            var nextRecurring: ReminderItem? = null
-            if (wasIncomplete && updated.status == ReminderStatus.SELESAI) {
-                nextRecurring = ReminderEngine.createNextRecurringReminder(updated)
-                if (nextRecurring != null) {
-                    dao.upsertReminder(nextRecurring.toEntity())
-                }
-            }
 
             var appliedMode = DebtPaymentCashMode.RECORD_ONLY
             var targetPosName: String? = null
@@ -738,10 +886,10 @@ class AturDuitRepository(
                     cashOption.mode == DebtPaymentCashMode.DEDUCT_POS &&
                     !cashOption.targetPosId.isNullOrBlank() -> {
                     val personOrTitle = current.namaOrang.ifBlank { current.judul }
-                    val expenseNote = if (current.namaOrang.isNotBlank()) {
-                        "${current.judul} (${current.namaOrang})"
-                    } else {
-                        current.judul
+                    val expenseNote = buildString {
+                        append(current.judul)
+                        if (current.namaOrang.isNotBlank()) append(" (${current.namaOrang})")
+                        if (paymentNote.isNotBlank()) append(" • ${paymentNote.trim()}")
                     }
                     val deductedName = deductBalanceAndRecordExpenseInTx(
                         posId = cashOption.targetPosId,
@@ -769,6 +917,30 @@ class AturDuitRepository(
                         appliedMode = DebtPaymentCashMode.DEPOSIT_POS
                         targetPosName = depositedName
                     }
+                }
+            }
+
+            val resolvedSourceLabel = when (appliedMode) {
+                DebtPaymentCashMode.DEDUCT_POS -> "Dari ${targetPosName ?: "Pos"}"
+                DebtPaymentCashMode.ALLOCATE_INCOME -> "Bagi Pendapatan"
+                DebtPaymentCashMode.DEPOSIT_POS -> "Masuk ke ${targetPosName ?: "Saldo"}"
+                DebtPaymentCashMode.RECORD_ONLY -> "Catat Saja"
+            }
+
+            val updated = ReminderEngine.applyInstallmentPayment(
+                reminder = current,
+                paymentAmount = amount,
+                paymentDateIso = cleanDate,
+                note = paymentNote,
+                sourceLabel = resolvedSourceLabel
+            )
+            dao.upsertReminder(updated.toEntity())
+
+            var nextRecurring: ReminderItem? = null
+            if (wasIncomplete && updated.status == ReminderStatus.SELESAI) {
+                nextRecurring = ReminderEngine.createNextRecurringReminder(updated)
+                if (nextRecurring != null) {
+                    dao.upsertReminder(nextRecurring.toEntity())
                 }
             }
 

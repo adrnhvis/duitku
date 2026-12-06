@@ -78,6 +78,8 @@ import androidx.compose.ui.unit.sp
 import com.example.domain.AllocationEngine
 import com.example.domain.ReminderEngine
 import com.example.domain.model.BudgetPosition
+import com.example.domain.model.DebtInitialCashMode
+import com.example.domain.model.DebtInitialCashOption
 import com.example.domain.model.DebtPaymentCashMode
 import com.example.domain.model.DebtPaymentCashOption
 import com.example.domain.model.ReminderGroup
@@ -88,6 +90,8 @@ import com.example.domain.model.ReminderRecurrence
 import com.example.domain.model.ReminderStatus
 import com.example.domain.model.ReminderType
 import com.example.ui.components.AlertBanner
+import com.example.ui.components.AnimatedBudgetProgressBar
+import com.example.ui.components.AnimatedMoneyText
 import com.example.ui.components.BannerTone
 import com.example.ui.components.FloatingBottomNavTotalHeight
 import com.example.ui.components.IsoDatePickerDialog
@@ -603,6 +607,22 @@ internal fun ReminderItemCard(
                 }
 
                 if (item.jenis.isDebtOrReceivable) {
+                    val progressRatio = if (item.nominalTotal > 0L) {
+                        (item.totalTerbayar.toFloat() / item.nominalTotal.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    val percentPaid = (progressRatio * 100f).toInt().coerceIn(0, 100)
+                    val sisaColor = when {
+                        item.sisa == 0L -> sem.success
+                        item.jenis == ReminderType.HUTANG_SAYA -> sem.danger
+                        else -> sem.success
+                    }
+                    val progressColor = when {
+                        item.sisa == 0L -> sem.success
+                        item.jenis == ReminderType.HUTANG_SAYA -> sem.danger
+                        else -> MaterialTheme.colorScheme.primary
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                     Surface(
                         shape = MaterialTheme.shapes.small,
@@ -610,47 +630,65 @@ internal fun ReminderItemCard(
                         border = BorderStroke(1.dp, sem.cardBorder)
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
-                            if (item.namaOrang.isNotBlank()) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Person,
-                                        contentDescription = null,
-                                        tint = sem.mutedText,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = item.namaOrang,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(4.dp))
-                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (item.namaOrang.isNotBlank()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Person,
+                                            contentDescription = null,
+                                            tint = sem.mutedText,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = item.namaOrang,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                } else {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                                SmallBadge(
+                                    text = if (item.sisa == 0L) "Lunas 100%" else "$percentPaid% lunas",
+                                    bg = if (item.sisa == 0L) sem.successBadge else MaterialTheme.colorScheme.surfaceVariant,
+                                    fg = if (item.sisa == 0L) sem.onSuccessContainer else sem.mutedText
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            AnimatedBudgetProgressBar(
+                                progress = progressRatio,
+                                color = progressColor,
+                                height = 7.dp
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = "Total: ${AllocationEngine.formatRupiah(item.nominalTotal)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = sem.mutedText
                                 )
-                                val sisaColor = when {
-                                    item.sisa == 0L -> MaterialTheme.colorScheme.onSurface
-                                    item.jenis == ReminderType.HUTANG_SAYA -> sem.danger
-                                    else -> sem.success
-                                }
-                                Text(
-                                    text = "Sisa: ${AllocationEngine.formatRupiah(item.sisa)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = JetBrainsMono,
+                                AnimatedMoneyText(
+                                    amount = item.sisa,
+                                    color = sisaColor,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = sisaColor
+                                    formatter = { "Sisa: ${AllocationEngine.formatRupiah(it)}" }
                                 )
                             }
                             if (item.riwayatPembayaran.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(4.dp))
+                                Spacer(modifier = Modifier.height(6.dp))
                                 Text(
                                     text = "${item.riwayatPembayaran.size}x pembayaran (${AllocationEngine.formatRupiah(item.totalTerbayar)}) • ${if (showPayments) "Sembunyikan" else "Lihat rincian"}",
                                     style = MaterialTheme.typography.labelSmall,
@@ -659,24 +697,59 @@ internal fun ReminderItemCard(
                                         .clip(RoundedCornerShape(4.dp))
                                         .clickable { showPayments = !showPayments }
                                         .padding(vertical = 2.dp)
+                                        .testTag("toggle_payment_history_${item.id}")
                                 )
                                 AnimatedVisibility(visible = showPayments) {
-                                    Column(modifier = Modifier.padding(top = 4.dp)) {
+                                    Column(
+                                        modifier = Modifier.padding(top = 6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
                                         item.riwayatPembayaran.forEach { pay ->
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                                    .padding(horizontal = 8.dp, vertical = 6.dp)
                                             ) {
-                                                Text(
-                                                    text = AllocationEngine.formatIndonesianDate(pay.dateIso),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = sem.mutedText
-                                                )
-                                                Text(
-                                                    text = AllocationEngine.formatRupiah(pay.amount),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontFamily = JetBrainsMono
-                                                )
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        Text(
+                                                            text = AllocationEngine.formatIndonesianDate(pay.dateIso),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = sem.mutedText
+                                                        )
+                                                        if (pay.sourceLabel.isNotBlank()) {
+                                                            SmallBadge(
+                                                                text = pay.sourceLabel,
+                                                                bg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                                                fg = MaterialTheme.colorScheme.onPrimaryContainer
+                                                            )
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = AllocationEngine.formatRupiah(pay.amount),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontFamily = JetBrainsMono,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                                if (pay.note.isNotBlank()) {
+                                                    Spacer(modifier = Modifier.height(2.dp))
+                                                    Text(
+                                                        text = "Catatan: ${pay.note}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = sem.mutedText
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -764,6 +837,9 @@ internal fun ReminderFormDialog(
     editing: ReminderItem?,
     allowedTypes: List<ReminderType>,
     defaultType: ReminderType,
+    positions: List<BudgetPosition> = emptyList(),
+    bufferBalance: Long = 0L,
+    jajanBalance: Long = 0L,
     onDismiss: () -> Unit,
     onSave: (
         jenis: ReminderType,
@@ -776,7 +852,20 @@ internal fun ReminderFormDialog(
         daftarPengingat: List<ReminderOffset>,
         namaOrang: String,
         nominalTotal: Long
-    ) -> String?
+    ) -> String? = { _, _, _, _, _, _, _, _, _, _ -> null },
+    onSaveWithCash: ((
+        jenis: ReminderType,
+        judul: String,
+        catatan: String,
+        tanggalJatuhTempo: String,
+        jam: String,
+        prioritas: ReminderPriority,
+        pengulangan: ReminderRecurrence,
+        daftarPengingat: List<ReminderOffset>,
+        namaOrang: String,
+        nominalTotal: Long,
+        initialCashOption: DebtInitialCashOption
+    ) -> String?)? = null
 ) {
     val safeDefaultType = if (defaultType in allowedTypes) defaultType else allowedTypes.first()
     var stepSelectType by remember(editing?.id) {
@@ -809,6 +898,25 @@ internal fun ReminderFormDialog(
     var namaOrang by remember(editing?.id) { mutableStateOf(editing?.namaOrang ?: "") }
     var nominalStr by remember(editing?.id) {
         mutableStateOf(if (editing != null && editing.nominalTotal > 0L) editing.nominalTotal.toString() else "")
+    }
+    var initialCashMode by remember(editing?.id) { mutableStateOf(DebtInitialCashMode.RECORD_ONLY) }
+    var initialCashTargetId by remember(editing?.id) { mutableStateOf(AllocationEngine.BUFFER_POS_ID) }
+
+    val initialFundSources = remember(positions, bufferBalance, jajanBalance) {
+        buildList {
+            add(DebtCashFundSource(AllocationEngine.BUFFER_POS_ID, "Dana Penyangga", bufferBalance, false))
+            add(DebtCashFundSource(AllocationEngine.JAJAN_POS_ID, "Jajan", jajanBalance, false))
+            positions.sortedBy { it.priority }.forEach { pos ->
+                add(
+                    DebtCashFundSource(
+                        id = pos.id,
+                        name = pos.name,
+                        balance = pos.balance,
+                        isObligation = AllocationEngine.isObligationPriorityPos(pos.id, pos.priority)
+                    )
+                )
+            }
+        }
     }
 
     var showDatePicker by remember { mutableStateOf(false) }
@@ -899,6 +1007,8 @@ internal fun ReminderFormDialog(
                                 .clickable {
                                     selectedType = type
                                     selectedOffsets = ReminderOffset.defaultForType(type).toSet()
+                                    initialCashMode = DebtInitialCashMode.RECORD_ONLY
+                                    errorMsg = null
                                     stepSelectType = false
                                 }
                                 .testTag("choose_type_${type.key}"),
@@ -973,6 +1083,101 @@ internal fun ReminderFormDialog(
                             label = "Nominal Total (Rp)",
                             modifier = Modifier.testTag("reminder_nominal_input")
                         )
+                        if (editing == null && onSaveWithCash != null) {
+                            val semDialog = LocalSemanticColors.current
+                            val parsedNominal = nominalStr.toLongOrNull() ?: 0L
+                            val adjustMode = if (selectedType == ReminderType.HUTANG_SAYA) {
+                                DebtInitialCashMode.DEPOSIT_BALANCE
+                            } else {
+                                DebtInitialCashMode.DEDUCT_BALANCE
+                            }
+                            val selectedInitSrc = initialFundSources.find { it.id == initialCashTargetId }
+                                ?: initialFundSources.first()
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Pengaruh ke Saldo Sekarang",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FilterChip(
+                                        selected = initialCashMode == DebtInitialCashMode.RECORD_ONLY,
+                                        onClick = {
+                                            initialCashMode = DebtInitialCashMode.RECORD_ONLY
+                                            errorMsg = null
+                                        },
+                                        label = { Text("Hanya Catat") },
+                                        modifier = Modifier.testTag("debt_init_cash_record_only")
+                                    )
+                                    FilterChip(
+                                        selected = initialCashMode == adjustMode,
+                                        onClick = {
+                                            initialCashMode = adjustMode
+                                            errorMsg = null
+                                        },
+                                        label = {
+                                            Text(
+                                                if (selectedType == ReminderType.HUTANG_SAYA) {
+                                                    "Tambah ke Saldo"
+                                                } else {
+                                                    "Ambil dari Saldo"
+                                                }
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("debt_init_cash_adjust")
+                                    )
+                                }
+
+                                AnimatedVisibility(visible = initialCashMode == adjustMode) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            initialFundSources.forEach { src ->
+                                                FilterChip(
+                                                    selected = src.id == selectedInitSrc.id,
+                                                    onClick = {
+                                                        initialCashTargetId = src.id
+                                                        errorMsg = null
+                                                    },
+                                                    label = {
+                                                        Text("${src.name} (${AllocationEngine.formatRupiah(src.balance)})")
+                                                    },
+                                                    modifier = Modifier.testTag("debt_init_source_${src.id}")
+                                                )
+                                            }
+                                        }
+                                        val projected = if (selectedType == ReminderType.HUTANG_SAYA) {
+                                            selectedInitSrc.balance + parsedNominal
+                                        } else {
+                                            selectedInitSrc.balance - parsedNominal
+                                        }
+                                        val isInsufficient = selectedType == ReminderType.PIUTANG &&
+                                            parsedNominal > selectedInitSrc.balance
+                                        Text(
+                                            text = "Saldo ${selectedInitSrc.name}: ${AllocationEngine.formatRupiah(selectedInitSrc.balance)} → ${AllocationEngine.formatRupiah(projected)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = when {
+                                                isInsufficient -> semDialog.danger
+                                                selectedType == ReminderType.HUTANG_SAYA -> semDialog.success
+                                                else -> semDialog.mutedText
+                                            }
+                                        )
+                                        if (isInsufficient) {
+                                            Text(
+                                                text = "Saldo ${selectedInitSrc.name} tidak mencukupi untuk memberi piutang ini.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = semDialog.danger
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Tanggal & Jam (Wajib)
@@ -1126,18 +1331,45 @@ internal fun ReminderFormDialog(
                     onClick = {
                         val nominal = nominalStr.toLongOrNull() ?: 0L
                         val orderedOffsets = ReminderOffset.entries.filter { it in selectedOffsets }
-                        val err = onSave(
-                            selectedType,
-                            judul,
-                            catatan,
-                            tanggalIso,
-                            jamHm,
-                            prioritas,
-                            pengulangan,
-                            orderedOffsets,
-                            namaOrang,
-                            nominal
-                        )
+                        val cashOpt = if (editing == null &&
+                            selectedType.isDebtOrReceivable &&
+                            initialCashMode != DebtInitialCashMode.RECORD_ONLY
+                        ) {
+                            DebtInitialCashOption(
+                                mode = initialCashMode,
+                                targetPosId = initialCashTargetId
+                            )
+                        } else {
+                            DebtInitialCashOption()
+                        }
+                        val err = if (onSaveWithCash != null) {
+                            onSaveWithCash(
+                                selectedType,
+                                judul,
+                                catatan,
+                                tanggalIso,
+                                jamHm,
+                                prioritas,
+                                pengulangan,
+                                orderedOffsets,
+                                namaOrang,
+                                nominal,
+                                cashOpt
+                            )
+                        } else {
+                            onSave(
+                                selectedType,
+                                judul,
+                                catatan,
+                                tanggalIso,
+                                jamHm,
+                                prioritas,
+                                pengulangan,
+                                orderedOffsets,
+                                namaOrang,
+                                nominal
+                            )
+                        }
                         if (err != null) {
                             errorMsg = err
                         }
@@ -1171,7 +1403,7 @@ internal fun InstallmentPaymentDialog(
     bufferBalance: Long,
     jajanBalance: Long,
     onDismiss: () -> Unit,
-    onConfirm: (amount: Long, dateIso: String, cashOption: DebtPaymentCashOption) -> Unit
+    onConfirm: (amount: Long, dateIso: String, cashOption: DebtPaymentCashOption, paymentNote: String) -> Unit
 ) {
     val sem = LocalSemanticColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1219,6 +1451,7 @@ internal fun InstallmentPaymentDialog(
 
     var amountStr by remember(reminder.id) { mutableStateOf(reminder.sisa.toString()) }
     var dateIso by remember(reminder.id) { mutableStateOf(AllocationEngine.todayIso()) }
+    var paymentNote by remember(reminder.id) { mutableStateOf("") }
     var cashMode by remember(reminder.id) { mutableStateOf(smartDebtDefault.mode) }
     var selectedPosId by remember(reminder.id) {
         mutableStateOf(smartDebtDefault.targetPosId ?: AllocationEngine.BUFFER_POS_ID)
@@ -1288,7 +1521,8 @@ internal fun InstallmentPaymentDialog(
                         onConfirm(
                             amount,
                             pickedDate,
-                            DebtPaymentCashOption(mode = DebtPaymentCashMode.DEDUCT_POS, targetPosId = src.id)
+                            DebtPaymentCashOption(mode = DebtPaymentCashMode.DEDUCT_POS, targetPosId = src.id),
+                            paymentNote.trim()
                         )
                     },
                     enabled = !isSubmitting,
@@ -1375,6 +1609,44 @@ internal fun InstallmentPaymentDialog(
                 modifier = Modifier.testTag("installment_amount_input")
             )
 
+            if (reminder.sisa > 0L) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val quickOptions = listOf(
+                        "25%" to ((reminder.sisa * 25L) / 100L).coerceAtLeast(1L) to "installment_quick_25",
+                        "50%" to ((reminder.sisa * 50L) / 100L).coerceAtLeast(1L) to "installment_quick_50",
+                        "Lunas" to reminder.sisa to "installment_quick_full"
+                    )
+                    quickOptions.forEach { (pair, tag) ->
+                        val (label, quickNominal) = pair
+                        FilterChip(
+                            selected = parsedAmount == quickNominal,
+                            onClick = {
+                                amountStr = quickNominal.toString()
+                                errorMsg = null
+                            },
+                            label = { Text(label) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag(tag)
+                        )
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = paymentNote,
+                onValueChange = { paymentNote = it },
+                label = { Text("Catatan cicilan (opsional)") },
+                placeholder = { Text("Misal: Transfer BCA atau cicilan ke-2") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("installment_note_input")
+            )
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1426,27 +1698,87 @@ internal fun InstallmentPaymentDialog(
                     )
 
                     if (cashMode == DebtPaymentCashMode.DEDUCT_POS) {
+                        val quickPrimary = sources.filter {
+                            it.id == AllocationEngine.BUFFER_POS_ID || it.id == AllocationEngine.JAJAN_POS_ID
+                        }
+                        val otherPositions = sources.filter {
+                            it.id != AllocationEngine.BUFFER_POS_ID && it.id != AllocationEngine.JAJAN_POS_ID
+                        }
+                        Text(
+                            text = "Prioritas Cepat: Dana Penyangga & Jajan",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = sem.mutedText
+                        )
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            sources.forEach { src ->
+                            quickPrimary.forEach { src ->
                                 val isSelected = src.id == selectedSource.id
-                                FilterChip(
-                                    selected = isSelected,
+                                Surface(
                                     onClick = { selectedPosId = src.id },
-                                    label = {
-                                        Text(
-                                            text = "${src.name} (${AllocationEngine.formatRupiah(src.balance)})",
-                                            style = MaterialTheme.typography.labelMedium
-                                        )
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                                     },
+                                    border = BorderStroke(
+                                        width = if (isSelected) 1.5.dp else 1.dp,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else sem.cardBorder
+                                    ),
                                     modifier = Modifier
-                                        .heightIn(min = 48.dp)
+                                        .weight(1f)
+                                        .heightIn(min = 56.dp)
                                         .testTag("debt_source_chip_${src.id}")
-                                )
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                        Text(
+                                            text = src.name,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = AllocationEngine.formatRupiah(src.balance),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMono,
+                                            color = if (isSelected) MaterialTheme.colorScheme.primary else sem.mutedText
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (otherPositions.isNotEmpty()) {
+                            Text(
+                                text = "Atau dari Pos Anggaran",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = sem.mutedText
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                otherPositions.forEach { src ->
+                                    val isSelected = src.id == selectedSource.id
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = { selectedPosId = src.id },
+                                        label = {
+                                            Text(
+                                                text = "${src.name} (${AllocationEngine.formatRupiah(src.balance)})",
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("debt_source_chip_${src.id}")
+                                    )
+                                }
                             }
                         }
 
@@ -1506,27 +1838,87 @@ internal fun InstallmentPaymentDialog(
                     )
 
                     if (cashMode == DebtPaymentCashMode.DEPOSIT_POS) {
+                        val quickPrimary = sources.filter {
+                            it.id == AllocationEngine.BUFFER_POS_ID || it.id == AllocationEngine.JAJAN_POS_ID
+                        }
+                        val otherPositions = sources.filter {
+                            it.id != AllocationEngine.BUFFER_POS_ID && it.id != AllocationEngine.JAJAN_POS_ID
+                        }
+                        Text(
+                            text = "Prioritas Cepat: Dana Penyangga & Jajan",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = sem.mutedText
+                        )
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            sources.forEach { src ->
+                            quickPrimary.forEach { src ->
                                 val isSelected = src.id == selectedSource.id
-                                FilterChip(
-                                    selected = isSelected,
+                                Surface(
                                     onClick = { selectedPosId = src.id },
-                                    label = {
-                                        Text(
-                                            text = "${src.name} (${AllocationEngine.formatRupiah(src.balance)})",
-                                            style = MaterialTheme.typography.labelMedium
-                                        )
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                                     },
+                                    border = BorderStroke(
+                                        width = if (isSelected) 1.5.dp else 1.dp,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else sem.cardBorder
+                                    ),
                                     modifier = Modifier
-                                        .heightIn(min = 48.dp)
+                                        .weight(1f)
+                                        .heightIn(min = 56.dp)
                                         .testTag("receivable_target_chip_${src.id}")
-                                )
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                        Text(
+                                            text = src.name,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = AllocationEngine.formatRupiah(src.balance),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMono,
+                                            color = if (isSelected) MaterialTheme.colorScheme.primary else sem.mutedText
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (otherPositions.isNotEmpty()) {
+                            Text(
+                                text = "Atau Masuk ke Pos Anggaran",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = sem.mutedText
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                otherPositions.forEach { src ->
+                                    val isSelected = src.id == selectedSource.id
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = { selectedPosId = src.id },
+                                        label = {
+                                            Text(
+                                                text = "${src.name} (${AllocationEngine.formatRupiah(src.balance)})",
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("receivable_target_chip_${src.id}")
+                                    )
+                                }
                             }
                         }
 
@@ -1567,7 +1959,8 @@ internal fun InstallmentPaymentDialog(
                             onConfirm(
                                 amount,
                                 dateIso,
-                                DebtPaymentCashOption(mode = DebtPaymentCashMode.DEDUCT_POS, targetPosId = src.id)
+                                DebtPaymentCashOption(mode = DebtPaymentCashMode.DEDUCT_POS, targetPosId = src.id),
+                                paymentNote.trim()
                             )
                         }
                     } else if (!isDebt && cashMode == DebtPaymentCashMode.DEPOSIT_POS) {
@@ -1575,14 +1968,16 @@ internal fun InstallmentPaymentDialog(
                         onConfirm(
                             amount,
                             dateIso,
-                            DebtPaymentCashOption(mode = DebtPaymentCashMode.DEPOSIT_POS, targetPosId = selectedSource.id)
+                            DebtPaymentCashOption(mode = DebtPaymentCashMode.DEPOSIT_POS, targetPosId = selectedSource.id),
+                            paymentNote.trim()
                         )
                     } else {
                         isSubmitting = true
                         onConfirm(
                             amount,
                             dateIso,
-                            DebtPaymentCashOption(mode = cashMode, targetPosId = null)
+                            DebtPaymentCashOption(mode = cashMode, targetPosId = null),
+                            paymentNote.trim()
                         )
                     }
                 },

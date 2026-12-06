@@ -46,6 +46,7 @@ import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PointOfSale
 import androidx.compose.material.icons.outlined.Science
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -90,6 +91,7 @@ fun Sidebar(
     isOpen: Boolean,
     currentDestination: AppDestination,
     hasUrgentDebtOrReceivable: Boolean,
+    hasAvailableUpdate: Boolean = false,
     onClose: () -> Unit,
     onSelectDestination: (AppDestination) -> Unit,
     onOpenCashClose: () -> Unit = {},
@@ -180,6 +182,7 @@ fun Sidebar(
             SidebarContent(
                 currentDestination = currentDestination,
                 hasUrgentDebtOrReceivable = hasUrgentDebtOrReceivable,
+                hasAvailableUpdate = hasAvailableUpdate,
                 onSelectDestination = onSelectDestination,
                 onOpenCashClose = onOpenCashClose
             )
@@ -191,6 +194,7 @@ fun Sidebar(
 private fun SidebarContent(
     currentDestination: AppDestination,
     hasUrgentDebtOrReceivable: Boolean,
+    hasAvailableUpdate: Boolean,
     onSelectDestination: (AppDestination) -> Unit,
     onOpenCashClose: () -> Unit
 ) {
@@ -301,16 +305,18 @@ private fun SidebarContent(
             Triple(SettingsSection.Notifications, Icons.Outlined.NotificationsActive, "sidebar_item_notifications"),
             Triple(SettingsSection.Security, Icons.Outlined.Lock, "sidebar_item_security"),
             Triple(SettingsSection.Backup, Icons.Outlined.Backup, "sidebar_item_backup"),
+            Triple(SettingsSection.AppUpdate, Icons.Outlined.SystemUpdate, "sidebar_item_app_update"),
             Triple(SettingsSection.Advanced, Icons.Outlined.Science, "sidebar_item_advanced")
         )
 
         settingsItems.forEach { (section, icon, tag) ->
             val dest = AppDestination.Settings(section)
+            val showDot = section == SettingsSection.AppUpdate && hasAvailableUpdate
             SidebarMenuItem(
                 label = section.title,
                 icon = icon,
                 selected = currentDestination == dest,
-                showRedDot = false,
+                showRedDot = showDot,
                 testTag = tag,
                 onClick = { onSelectDestination(dest) }
             )

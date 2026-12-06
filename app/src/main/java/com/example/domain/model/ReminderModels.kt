@@ -82,7 +82,16 @@ enum class ReminderOffset(
 data class PaymentRecord(
     val id: String,
     val dateIso: String,
-    val amount: Long
+    val amount: Long,
+    val note: String = "",
+    val sourceLabel: String = ""
+)
+
+data class DebtPersonSummary(
+    val personName: String,
+    val itemCount: Int,
+    val activeCount: Int,
+    val remainingTotal: Long
 )
 
 data class ReminderItem(
@@ -132,6 +141,20 @@ data class FiredReminderAlert(
     val reminder: ReminderItem,
     val offset: ReminderOffset,
     val triggerMillis: Long
+)
+
+/**
+ * Mode penyesuaian saldo saat pertama kali mencatat Hutang Saya atau Piutang baru.
+ */
+enum class DebtInitialCashMode {
+    RECORD_ONLY,
+    DEPOSIT_BALANCE,
+    DEDUCT_BALANCE
+}
+
+data class DebtInitialCashOption(
+    val mode: DebtInitialCashMode = DebtInitialCashMode.RECORD_ONLY,
+    val targetPosId: String? = null
 )
 
 /**

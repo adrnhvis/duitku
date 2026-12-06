@@ -1,6 +1,7 @@
 package com.example.domain
 
 import com.example.domain.model.DebtGroup
+import com.example.domain.model.DebtPersonSummary
 import com.example.domain.model.FiredReminderAlert
 import com.example.domain.model.PaymentRecord
 import com.example.domain.model.ReminderGroup
@@ -86,14 +87,18 @@ object ReminderEngine {
         reminder: ReminderItem,
         paymentAmount: Long,
         paymentDateIso: String,
-        paymentId: String = "pay-${UUID.randomUUID()}"
+        paymentId: String = "pay-${UUID.randomUUID()}",
+        note: String = "",
+        sourceLabel: String = ""
     ): ReminderItem {
         val cleanAmount = paymentAmount.coerceAtLeast(0L)
         if (cleanAmount <= 0L) return reminder
         val newHistory = reminder.riwayatPembayaran + PaymentRecord(
             id = paymentId,
             dateIso = paymentDateIso,
-            amount = cleanAmount
+            amount = cleanAmount,
+            note = note.trim(),
+            sourceLabel = sourceLabel.trim()
         )
         val updated = reminder.copy(riwayatPembayaran = newHistory)
         return if (updated.sisa <= 0L) {
@@ -266,13 +271,52 @@ object ReminderEngine {
         return groupReminders(taskItems, safeFilter, nowMillis)
     }
 
+    fun extractPersonSummaries(
+        reminders: List<ReminderItem>,
+        type: ReminderType
+    ): List<DebtPersonSummary> {
+        val typed = reminders.filter { it.jenis == type && it.namaOrang.trim().isNotEmpty() }
+        if (typed.isEmpty()) return emptyList()
+        return typed
+            .groupBy { it.namaOrang.trim().lowercase(Locale.getDefault()) }
+            .values
+            .map { group ->
+                val displayName = group.first().namaOrang.trim()
+                val activeItems = group.filter { it.status == ReminderStatus.BELUM && it.sisa > 0L }
+                DebtPersonSummary(
+                    personName = displayName,
+                    itemCount = group.size,
+                    activeCount = activeItems.size,
+                    remainingTotal = activeItems.sumOf { it.sisa }
+                )
+            }
+            .sortedWith(
+                compareByDescending<DebtPersonSummary> { it.remainingTotal }
+                    .thenByDescending { it.activeCount }
+                    .thenBy { it.personName.lowercase(Locale.getDefault()) }
+            )
+    }
+
     fun groupDebtsAndReceivables(
         reminders: List<ReminderItem>,
         type: ReminderType,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        searchQuery: String = "",
+        selectedPersonName: String? = null
     ): Map<DebtGroup, List<ReminderItem>> {
+        val cleanQuery = searchQuery.trim()
+        val cleanPerson = selectedPersonName?.trim()?.takeIf { it.isNotEmpty() }
         val sorted = reminders
-            .filter { it.jenis == type }
+            .filter { item ->
+                if (item.jenis != type) return@filter false
+                val matchPerson = cleanPerson == null ||
+                    item.namaOrang.trim().equals(cleanPerson, ignoreCase = true)
+                if (!matchPerson) return@filter false
+                if (cleanQuery.isEmpty()) return@filter true
+                item.namaOrang.contains(cleanQuery, ignoreCase = true) ||
+                    item.judul.contains(cleanQuery, ignoreCase = true) ||
+                    item.catatan.contains(cleanQuery, ignoreCase = true)
+            }
             .sortedWith(
                 compareBy<ReminderItem>(
                     { parseDueDateTimeMillis(it.tanggalJatuhTempo, it.jam) ?: Long.MAX_VALUE },
@@ -358,6 +402,8 @@ object ReminderEngine {
             obj.put("id", p.id)
             obj.put("date", p.dateIso)
             obj.put("amount", p.amount)
+            if (p.note.isNotBlank()) obj.put("note", p.note)
+            if (p.sourceLabel.isNotBlank()) obj.put("sourceLabel", p.sourceLabel)
             arr.put(obj)
         }
         return arr.toString()
@@ -373,7 +419,9 @@ object ReminderEngine {
                     PaymentRecord(
                         id = obj.optString("id", "").ifBlank { "pay-$i" },
                         dateIso = obj.optString("date", ""),
-                        amount = obj.optLong("amount", 0L).coerceAtLeast(0L)
+                        amount = obj.optLong("amount", 0L).coerceAtLeast(0L),
+                        note = obj.optString("note", obj.optString("catatan", "")).trim(),
+                        sourceLabel = obj.optString("sourceLabel", obj.optString("sumber", "")).trim()
                     )
                 )
             }
@@ -408,6 +456,8 @@ object ReminderEngine {
             pObj.put("id", p.id)
             pObj.put("tanggal", p.dateIso)
             pObj.put("nominal", p.amount)
+            if (p.note.isNotBlank()) pObj.put("catatan", p.note)
+            if (p.sourceLabel.isNotBlank()) pObj.put("sumber", p.sourceLabel)
             payArr.put(pObj)
         }
         obj.put("riwayat_pembayaran", payArr)
@@ -438,7 +488,9 @@ object ReminderEngine {
                     PaymentRecord(
                         id = pObj.optString("id", "").ifBlank { "pay-$i" },
                         dateIso = pObj.optString("tanggal", pObj.optString("date", "")),
-                        amount = amount
+                        amount = amount,
+                        note = pObj.optString("catatan", pObj.optString("note", "")).trim(),
+                        sourceLabel = pObj.optString("sumber", pObj.optString("sourceLabel", "")).trim()
                     )
                 )
             }

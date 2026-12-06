@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -78,6 +79,8 @@ fun ExpenseSheet(
     editingRecord: DailyExpenseRecord?,
     categories: List<ExpenseCategory>,
     existingRecords: List<DailyExpenseRecord>,
+    bufferBalance: Long = 0L,
+    jajanBalance: Long = 0L,
     prefillTemplate: RecurringTemplate? = null,
     onDismiss: () -> Unit,
     onSave: (
@@ -87,7 +90,8 @@ fun ExpenseSheet(
         jenis: DailyExpenseType,
         kategoriId: String,
         tanggal: String,
-        catatan: String
+        catatan: String,
+        sumberPosId: String?
     ) -> String?
 ) {
     val sem = LocalSemanticColors.current
@@ -127,6 +131,10 @@ fun ExpenseSheet(
                 defaultCategoryId
             }
         )
+    }
+    var selectedSourceId by remember(keyToken) {
+        val initialSource = editingRecord?.sumberPosId?.takeIf { DailyExpenseEngine.isBalanceSource(it) }
+        mutableStateOf(initialSource)
     }
     var selectedDateIso by remember(keyToken) {
         mutableStateOf(editingRecord?.tanggal ?: AllocationEngine.todayIso())
@@ -412,6 +420,167 @@ fun ExpenseSheet(
                 }
             }
 
+            // Pilihan Sumber Dana (Tanpa Potong Saldo / Dana Penyangga / Jajan)
+            val effectiveBufferBalance = remember(bufferBalance, editingRecord) {
+                DailyExpenseEngine.effectiveAvailableBalance(
+                    sourceId = AllocationEngine.BUFFER_POS_ID,
+                    bufferBalance = bufferBalance,
+                    jajanBalance = jajanBalance,
+                    previousRecord = editingRecord
+                ) ?: bufferBalance
+            }
+            val effectiveJajanBalance = remember(jajanBalance, editingRecord) {
+                DailyExpenseEngine.effectiveAvailableBalance(
+                    sourceId = AllocationEngine.JAJAN_POS_ID,
+                    bufferBalance = bufferBalance,
+                    jajanBalance = jajanBalance,
+                    previousRecord = editingRecord
+                ) ?: jajanBalance
+            }
+            val candidateNominal = nominalDigits.toLongOrNull() ?: 0L
+            val sourceValidationError = remember(
+                selectedSourceId,
+                candidateNominal,
+                bufferBalance,
+                jajanBalance,
+                editingRecord
+            ) {
+                DailyExpenseEngine.validateFundingBalance(
+                    sourceId = selectedSourceId,
+                    nominal = candidateNominal,
+                    bufferBalance = bufferBalance,
+                    jajanBalance = jajanBalance,
+                    previousRecord = editingRecord
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Sumber Dana",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val sourceChoices = listOf(
+                        Triple(null, "Tanpa Potong Saldo", "Catat saja"),
+                        Triple(
+                            AllocationEngine.BUFFER_POS_ID,
+                            "Dana Penyangga",
+                            AllocationEngine.formatRupiah(effectiveBufferBalance)
+                        ),
+                        Triple(
+                            AllocationEngine.JAJAN_POS_ID,
+                            "Jajan",
+                            AllocationEngine.formatRupiah(effectiveJajanBalance)
+                        )
+                    )
+                    sourceChoices.forEach { (srcId, title, subLabel) ->
+                        val isSelected = selectedSourceId == srcId
+                        val tag = when (srcId) {
+                            AllocationEngine.BUFFER_POS_ID -> "expense_source_buffer"
+                            AllocationEngine.JAJAN_POS_ID -> "expense_source_jajan"
+                            else -> "expense_source_manual"
+                        }
+                        Surface(
+                            onClick = {
+                                selectedSourceId = srcId
+                                errorMsg = null
+                            },
+                            shape = MaterialTheme.shapes.small,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                            },
+                            border = BorderStroke(
+                                width = if (isSelected) 2.dp else 1.dp,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    sem.cardBorder
+                                }
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 52.dp)
+                                .testTag(tag)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                                Text(
+                                    text = subLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        sem.mutedText
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = selectedSourceId != null) {
+                    val activeAvailable = when (selectedSourceId) {
+                        AllocationEngine.BUFFER_POS_ID -> effectiveBufferBalance
+                        AllocationEngine.JAJAN_POS_ID -> effectiveJajanBalance
+                        else -> 0L
+                    }
+                    val activeName = DailyExpenseEngine.resolveSourceName(selectedSourceId, emptyList())
+                    val projected = activeAvailable - candidateNominal
+                    val isInsufficient = sourceValidationError != null
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = if (isInsufficient) {
+                            sem.dangerContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isInsufficient) sem.dangerBorder else sem.cardBorder
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("expense_source_balance_preview")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Saldo $activeName: ${AllocationEngine.formatRupiah(activeAvailable)} → ${AllocationEngine.formatRupiah(projected)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isInsufficient) sem.onDangerContainer else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = sourceValidationError
+                                    ?: "Saldo $activeName akan otomatis berkurang saat disimpan.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isInsufficient) sem.danger else sem.mutedText
+                            )
+                        }
+                    }
+                }
+            }
+
             // Kategori berupa chip (kategori sistem "Pembayaran Pos" tidak ikut ditampilkan)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -438,7 +607,6 @@ fun ExpenseSheet(
             }
 
             val selectedCategoryObj = categoryById[selectedKategoriId]
-            val candidateNominal = nominalDigits.toLongOrNull() ?: 0L
             val limitPreview = remember(selectedCategoryObj, existingRecords, candidateNominal, selectedDateIso, editingRecord?.id) {
                 if (selectedCategoryObj != null && selectedCategoryObj.hasActiveLimit) {
                     DailyExpenseEngine.previewCategoryLimitStatus(
@@ -588,7 +756,8 @@ fun ExpenseSheet(
                         selectedJenis,
                         selectedKategoriId,
                         selectedDateIso,
-                        catatan
+                        catatan,
+                        selectedSourceId
                     )
                     if (err != null) {
                         errorMsg = err

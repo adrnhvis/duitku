@@ -91,6 +91,7 @@ import com.example.ui.components.rememberReducedMotion
 import com.example.ui.theme.LocalSemanticColors
 import com.example.ui.theme.MotionTokens
 import com.example.ui.viewmodel.AturDuitUiState
+import com.example.update.AppUpdateStatus
 
 /**
  * Halaman Beranda minimalis & ekstra lega:
@@ -114,12 +115,16 @@ fun HomeScreen(
         kategoriId: String,
         tanggal: String,
         catatan: String,
-        fromTemplateId: String?
-    ) -> String? = { _, _, _, _, _, _, _, _ -> null },
+        fromTemplateId: String?,
+        sumberPosId: String?
+    ) -> String? = { _, _, _, _, _, _, _, _, _ -> null },
     onOpenQuickExpenseAi: () -> Unit = {},
     onOpenDailyNotes: () -> Unit = {},
     onSaveDailyCashClose: (dateIso: String, openingCash: Long, actualCash: Long, note: String) -> String? = { _, _, _, _ -> null },
     onDeleteDailyCashClose: (String) -> Unit = {},
+    onOpenUpdateSettings: () -> Unit = {},
+    onOpenUpdateDownload: (String) -> Unit = {},
+    onDismissUpdateBanner: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val sem = LocalSemanticColors.current
@@ -192,8 +197,10 @@ fun HomeScreen(
             editingRecord = null,
             categories = uiState.expenseCategories,
             existingRecords = uiState.dailyExpenses,
+            bufferBalance = uiState.snapshot.bufferBalance,
+            jajanBalance = uiState.snapshot.jajanBalance,
             onDismiss = { showExpenseSheet = false },
-            onSave = { editId, nama, nominal, jenis, kategoriId, tanggal, catatan ->
+            onSave = { editId, nama, nominal, jenis, kategoriId, tanggal, catatan, sumberPosId ->
                 val err = onSaveDailyExpense(
                     editId,
                     nama,
@@ -202,7 +209,8 @@ fun HomeScreen(
                     kategoriId,
                     tanggal,
                     catatan,
-                    null
+                    null,
+                    sumberPosId
                 )
                 if (err == null) {
                     showExpenseSheet = false
@@ -232,6 +240,73 @@ fun HomeScreen(
             contentPadding = appScreenContentPadding(),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
+            // 0. Banner pembaruan aplikasi jika tersedia di GitHub Releases
+            val updateStatus = uiState.appUpdateStatus
+            if (updateStatus is AppUpdateStatus.UpdateAvailable && !updateStatus.isDismissed) {
+                item(key = "home_update_banner") {
+                    SectionCard(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                        modifier = Modifier.testTag("home_update_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Pembaruan Tersedia (${updateStatus.release.tagName})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Versi baru aplikasi siap diunduh dari GitHub Releases.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = sem.mutedText
+                                )
+                            }
+                            TextButton(
+                                onClick = onDismissUpdateBanner,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("home_update_dismiss_button")
+                            ) {
+                                Text("Tutup")
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    onOpenUpdateDownload(updateStatus.release.preferredDownloadUrl)
+                                },
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("home_update_download_button")
+                            ) {
+                                Text("Unduh Pembaruan")
+                            }
+                            TextButton(
+                                onClick = onOpenUpdateSettings,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("home_update_details_button")
+                            ) {
+                                Text("Detail")
+                            }
+                        }
+                    }
+                }
+            }
+
             // 1. Hero Status Hari Ini + Pill Singkat Penyangga & Kurang Pos
             item(key = "home_today_status") {
                 TodayStatusCard(

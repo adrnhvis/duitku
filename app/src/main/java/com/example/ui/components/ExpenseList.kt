@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.AllocationEngine
+import com.example.domain.DailyExpenseEngine
 import com.example.domain.model.DailyExpenseDayGroup
 import com.example.domain.model.DailyExpenseRecord
 import com.example.domain.model.DailyExpenseType
@@ -76,11 +77,18 @@ fun ExpenseList(
             onDismissRequest = { pendingDelete = null },
             title = { Text("Hapus Catatan?") },
             text = {
+                val balanceSourceName = if (!isFromPos && DailyExpenseEngine.isBalanceSource(record.sumberPosId)) {
+                    DailyExpenseEngine.resolveSourceName(record.sumberPosId, emptyList())
+                } else {
+                    null
+                }
                 Text(
-                    if (isFromPos) {
-                        "Ini hanya menghapus catatan. Saldo pos tidak berubah."
-                    } else {
-                        "Hapus catatan \"${record.nama}\" sebesar ${AllocationEngine.formatRupiah(record.nominal)}?"
+                    when {
+                        isFromPos -> "Ini hanya menghapus catatan. Saldo pos tidak berubah."
+                        balanceSourceName != null ->
+                            "Hapus catatan \"${record.nama}\" sebesar ${AllocationEngine.formatRupiah(record.nominal)} dan kembalikan ke saldo $balanceSourceName?"
+                        else ->
+                            "Hapus catatan \"${record.nama}\" sebesar ${AllocationEngine.formatRupiah(record.nominal)}?"
                     }
                 )
             },
@@ -230,6 +238,26 @@ private fun ExpenseListItemRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 ExpenseTypeBadge(jenis = record.jenis)
+                if (!isFromPos && DailyExpenseEngine.isBalanceSource(record.sumberPosId)) {
+                    val srcShort = if (record.sumberPosId == AllocationEngine.BUFFER_POS_ID) {
+                        "Penyangga"
+                    } else {
+                        "Jajan"
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = srcShort,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 Text(
                     text = categoryName,
                     style = MaterialTheme.typography.bodySmall,

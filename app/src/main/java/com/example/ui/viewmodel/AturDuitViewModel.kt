@@ -18,9 +18,11 @@ import com.example.ai.FinancialAdviceProvider
 import com.example.ai.FirebaseAiQuickExpenseService
 import com.example.ai.FirebaseFinancialAdviceService
 import com.example.ai.InMemoryAiConfigStorage
+import com.example.BuildConfig
 import com.example.data.repository.AturDuitRepository
 import com.example.data.repository.ConfirmedAiExpenseInput
 import com.example.domain.AllocationEngine
+import com.example.domain.AppUpdateEngine
 import com.example.domain.DailyExpenseEngine
 import com.example.domain.DailyNoteEngine
 import com.example.domain.RecurringAndCashCloseEngine
@@ -64,6 +66,12 @@ import com.example.ui.components.AiAdviceUiState
 import com.example.ui.theme.InMemoryThemePreferenceStorage
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.ThemePreferenceStorage
+import com.example.update.AppUpdateChecker
+import com.example.update.AppUpdateConfig
+import com.example.update.AppUpdateStatus
+import com.example.update.AppUpdateStorage
+import com.example.update.GitHubAppUpdateChecker
+import com.example.update.InMemoryAppUpdateStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -98,6 +106,7 @@ enum class SettingsSection(val title: String) {
     Notifications("Notifikasi"),
     Security("Keamanan"),
     Backup("Cadangan Data"),
+    AppUpdate("Pembaruan Aplikasi"),
     Advanced("Lanjutan")
 }
 
@@ -167,6 +176,8 @@ data class AturDuitUiState(
     val reminders: List<ReminderItem> = emptyList(),
     val reminderFilterType: ReminderType? = null,
     val selectedDebtType: ReminderType = ReminderType.HUTANG_SAYA,
+    val debtSearchQuery: String = "",
+    val debtSelectedPerson: String? = null,
     val reminderCheckNowMillis: Long = System.currentTimeMillis(),
     val activeBannerAlert: FiredReminderAlert? = null,
     val missedRemindersOnLaunch: List<FiredReminderAlert> = emptyList(),
@@ -211,9 +222,17 @@ data class AturDuitUiState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     // Konfigurasi Koneksi, API Key, & Model AI
     val aiConfig: AiConfig = AiConfig(),
+    // Pembaruan Aplikasi via GitHub Releases
+    val appUpdateConfig: AppUpdateConfig = AppUpdateConfig(),
+    val appUpdateStatus: AppUpdateStatus = AppUpdateStatus.Idle,
     // Penanda transaksi mutasi data sedang berjalan (mencegah eksekusi ganda)
     val isProcessingTransaction: Boolean = false
 ) {
+    val hasActiveUpdateBanner: Boolean
+        get() = appUpdateStatus is AppUpdateStatus.UpdateAvailable && !appUpdateStatus.isDismissed
+
+    val hasAvailableUpdateDot: Boolean
+        get() = appUpdateStatus is AppUpdateStatus.UpdateAvailable
     val isSecondaryScreen: Boolean
         get() = currentDestination.isSecondaryScreen
 
@@ -252,10 +271,14 @@ class AturDuitViewModel(
     private val aiConfigStorage: AiConfigStorage = InMemoryAiConfigStorage(),
     private val financialAdviceProvider: FinancialAdviceProvider = FirebaseFinancialAdviceService(aiConfigStorage),
     private val aiQuickExpenseProvider: AiQuickExpenseProvider = FirebaseAiQuickExpenseService(aiConfigStorage),
-    private val themePreferenceStorage: ThemePreferenceStorage = InMemoryThemePreferenceStorage()
+    private val themePreferenceStorage: ThemePreferenceStorage = InMemoryThemePreferenceStorage(),
+    private val appUpdateStorage: AppUpdateStorage = InMemoryAppUpdateStorage(),
+    private val appUpdateChecker: AppUpdateChecker = GitHubAppUpdateChecker(),
+    private val currentVersionProvider: () -> String = { BuildConfig.VERSION_NAME }
 ) : ViewModel() {
 
     private val initialLockState = appLockService.loadInitialState()
+    private val initialUpdateConfig = appUpdateStorage.loadConfig()
 
     private val _uiState = MutableStateFlow(
         AturDuitUiState(
@@ -269,7 +292,8 @@ class AturDuitViewModel(
                 LockAuthMode.PIN_FALLBACK
             },
             themeMode = themePreferenceStorage.loadThemeMode(),
-            aiConfig = aiConfigStorage.loadConfig()
+            aiConfig = aiConfigStorage.loadConfig(),
+            appUpdateConfig = initialUpdateConfig
         )
     )
     val uiState: StateFlow<AturDuitUiState> = _uiState.asStateFlow()
@@ -312,6 +336,10 @@ class AturDuitViewModel(
             checkMissedRemindersOnStartup()
             notificationService.rescheduleAll()
             notificationService.startPolling(viewModelScope)
+            val updateCfg = _uiState.value.appUpdateConfig
+            if (updateCfg.autoCheckEnabled && updateCfg.repoSlug.isNotBlank()) {
+                checkForAppUpdate(silent = true)
+            }
         }
 
         // Loop 1 detik untuk hitung mundur jeda salah PIN 30 detik & auto-lock ketidakaktifan
@@ -537,7 +565,31 @@ class AturDuitViewModel(
     fun selectDebtType(type: ReminderType) {
         onUserInteraction()
         if (type.isDebtOrReceivable) {
-            _uiState.update { it.copy(selectedDebtType = type) }
+            _uiState.update {
+                it.copy(
+                    selectedDebtType = type,
+                    debtSelectedPerson = null
+                )
+            }
+        }
+    }
+
+    fun setDebtSearchQuery(query: String) {
+        onUserInteraction()
+        _uiState.update { it.copy(debtSearchQuery = query.take(80)) }
+    }
+
+    fun selectDebtPerson(personName: String?) {
+        onUserInteraction()
+        _uiState.update { state ->
+            val next = if (personName != null &&
+                state.debtSelectedPerson?.equals(personName, ignoreCase = true) == true
+            ) {
+                null
+            } else {
+                personName
+            }
+            state.copy(debtSelectedPerson = next)
         }
     }
 
@@ -712,18 +764,30 @@ class AturDuitViewModel(
         kategoriId: String,
         tanggal: String,
         catatan: String,
-        fromTemplateId: String? = null
+        fromTemplateId: String? = null,
+        sumberPosId: String? = null
     ): String? {
         val cleanName = nama.trim()
         if (cleanName.isEmpty()) return "Nama pengeluaran wajib diisi."
         if (nominal <= 0L) return "Masukkan nominal yang valid (lebih dari Rp 0)."
         val safeJenis = if (jenis == DailyExpenseType.POS) DailyExpenseType.PRIBADI else jenis
         val cleanDate = tanggal.ifBlank { AllocationEngine.todayIso() }
+        val cleanSourceId = sumberPosId?.takeIf { DailyExpenseEngine.isBalanceSource(it) }
 
         val existing = editId?.let { id -> _uiState.value.dailyExpenses.find { it.id == id } }
         if (existing != null && existing.jenis == DailyExpenseType.POS) {
             return "Catatan otomatis Dari Pos terkunci dan tidak dapat diubah."
         }
+
+        val snapshot = _uiState.value.snapshot
+        val balanceError = DailyExpenseEngine.validateFundingBalance(
+            sourceId = cleanSourceId,
+            nominal = nominal,
+            bufferBalance = snapshot.bufferBalance,
+            jajanBalance = snapshot.jajanBalance,
+            previousRecord = existing
+        )
+        if (balanceError != null) return balanceError
 
         val recordId = existing?.id ?: "dexp-${UUID.randomUUID()}"
         val record = DailyExpenseRecord(
@@ -735,14 +799,23 @@ class AturDuitViewModel(
             kategoriId = kategoriId.ifBlank { DailyExpenseEngine.CAT_LAINNYA_ID },
             jenis = safeJenis,
             catatan = catatan.trim(),
-            sumberPosId = null,
+            sumberPosId = cleanSourceId,
             linkedPosExpenseId = null
         )
 
         launchSingleFlightTransaction {
-            repository.saveDailyExpense(record)
+            val repoErr = repository.saveDailyExpense(record)
+            if (repoErr != null) {
+                emitMessage(repoErr)
+                return@launchSingleFlightTransaction
+            }
             if (!fromTemplateId.isNullOrBlank()) {
                 repository.markRecurringTemplateUsed(fromTemplateId, cleanDate)
+            }
+            val sourceLabel = if (cleanSourceId != null) {
+                DailyExpenseEngine.resolveSourceName(cleanSourceId, _uiState.value.snapshot.positions)
+            } else {
+                null
             }
             if (existing == null) {
                 val updatedRecords = _uiState.value.dailyExpenses
@@ -758,16 +831,26 @@ class AturDuitViewModel(
                 } else {
                     null
                 }
+                val baseMsg = if (sourceLabel != null) {
+                    "Tersimpan • Saldo $sourceLabel dipotong"
+                } else {
+                    "Tersimpan"
+                }
                 val message = when (limitPreview?.tone) {
                     CategoryLimitAlertTone.EXCEEDED ->
-                        "Tersimpan • Batas ${targetCat?.nama} (${limitPreview.period.label.lowercase()}) terlampaui!"
+                        "$baseMsg • Batas ${targetCat?.nama} (${limitPreview.period.label.lowercase()}) terlampaui!"
                     CategoryLimitAlertTone.WARNING ->
-                        "Tersimpan • ${targetCat?.nama} capai ${limitPreview.progressPercent.toInt()}% batas"
-                    else -> "Tersimpan"
+                        "$baseMsg • ${targetCat?.nama} capai ${limitPreview.progressPercent.toInt()}% batas"
+                    else -> baseMsg
                 }
                 _events.emit(UiMessageEvent.ShowUndoExpenseSaved(expenseId = recordId, message = message))
             } else {
-                emitMessage("Catatan pengeluaran diperbarui.")
+                val updatedMsg = if (sourceLabel != null) {
+                    "Catatan pengeluaran diperbarui (sumber: $sourceLabel)."
+                } else {
+                    "Catatan pengeluaran diperbarui."
+                }
+                emitMessage(updatedMsg)
             }
         }
         return null
@@ -775,15 +858,23 @@ class AturDuitViewModel(
 
     fun undoSavedDailyExpense(expenseId: String) {
         launchSingleFlightTransaction {
-            repository.deleteDailyExpense(expenseId)
-            emitMessage("Catatan pengeluaran diurungkan.")
+            val refundedSource = repository.deleteDailyExpense(expenseId)
+            if (refundedSource != null) {
+                emitMessage("Catatan pengeluaran diurungkan & saldo $refundedSource dikembalikan.")
+            } else {
+                emitMessage("Catatan pengeluaran diurungkan.")
+            }
         }
     }
 
     fun deleteDailyExpense(expenseId: String) {
         launchSingleFlightTransaction {
-            repository.deleteDailyExpense(expenseId)
-            emitMessage("Catatan pengeluaran dihapus.")
+            val refundedSource = repository.deleteDailyExpense(expenseId)
+            if (refundedSource != null) {
+                emitMessage("Catatan pengeluaran dihapus & saldo $refundedSource dikembalikan.")
+            } else {
+                emitMessage("Catatan pengeluaran dihapus.")
+            }
         }
     }
 
@@ -1059,6 +1150,35 @@ class AturDuitViewModel(
         daftarPengingat: List<ReminderOffset>,
         namaOrang: String,
         nominalTotal: Long
+    ): String? = saveDebtReminder(
+        editId = editId,
+        jenis = jenis,
+        judul = judul,
+        catatan = catatan,
+        tanggalJatuhTempo = tanggalJatuhTempo,
+        jam = jam,
+        prioritas = prioritas,
+        pengulangan = pengulangan,
+        daftarPengingat = daftarPengingat,
+        namaOrang = namaOrang,
+        nominalTotal = nominalTotal,
+        initialCashOption = com.example.domain.model.DebtInitialCashOption()
+    )
+
+    fun saveDebtReminder(
+        editId: String?,
+        jenis: ReminderType,
+        judul: String,
+        catatan: String,
+        tanggalJatuhTempo: String,
+        jam: String,
+        prioritas: ReminderPriority,
+        pengulangan: ReminderRecurrence,
+        daftarPengingat: List<ReminderOffset>,
+        namaOrang: String,
+        nominalTotal: Long,
+        initialCashOption: com.example.domain.model.DebtInitialCashOption =
+            com.example.domain.model.DebtInitialCashOption()
     ): String? {
         val cleanTitle = judul.trim()
         if (cleanTitle.isEmpty()) return "Judul pengingat wajib diisi."
@@ -1072,6 +1192,31 @@ class AturDuitViewModel(
         }
 
         val existing = editId?.let { id -> _uiState.value.reminders.find { it.id == id } }
+        val effectiveCashOption = if (existing == null && jenis.isDebtOrReceivable) {
+            initialCashOption
+        } else {
+            com.example.domain.model.DebtInitialCashOption()
+        }
+
+        if (existing == null &&
+            jenis == ReminderType.PIUTANG &&
+            effectiveCashOption.mode == com.example.domain.model.DebtInitialCashMode.DEDUCT_BALANCE &&
+            !effectiveCashOption.targetPosId.isNullOrBlank()
+        ) {
+            val snap = _uiState.value.snapshot
+            val (avail, srcName) = when (effectiveCashOption.targetPosId) {
+                AllocationEngine.BUFFER_POS_ID -> snap.bufferBalance to "Dana Penyangga"
+                AllocationEngine.JAJAN_POS_ID -> snap.jajanBalance to "Jajan"
+                else -> {
+                    val pos = snap.positions.find { it.id == effectiveCashOption.targetPosId }
+                    (pos?.balance ?: 0L) to (pos?.name ?: "Pos")
+                }
+            }
+            if (nominalTotal > avail) {
+                return "Saldo $srcName tidak mencukupi (tersedia ${AllocationEngine.formatRupiah(avail)})."
+            }
+        }
+
         val item = if (existing != null) {
             val updatedBase = existing.copy(
                 jenis = jenis,
@@ -1111,10 +1256,22 @@ class AturDuitViewModel(
         }
 
         launchSingleFlightTransaction {
-            repository.saveReminder(item)
+            val cashResult = repository.saveReminderWithInitialCash(item, effectiveCashOption)
+            if (cashResult.errorMessage != null) {
+                emitMessage(cashResult.errorMessage)
+                return@launchSingleFlightTransaction
+            }
             notificationService.rescheduleAll()
             _uiState.update { it.copy(reminderCheckNowMillis = System.currentTimeMillis()) }
-            emitMessage(if (editId == null) "Pengingat baru disimpan." else "Pengingat diperbarui.")
+            val msg = when {
+                editId != null -> "Pengingat diperbarui."
+                cashResult.affectedTargetName != null && jenis == ReminderType.HUTANG_SAYA ->
+                    "Hutang dicatat & saldo ${cashResult.affectedTargetName} ditambah ${AllocationEngine.formatRupiah(nominalTotal)}."
+                cashResult.affectedTargetName != null && jenis == ReminderType.PIUTANG ->
+                    "Piutang dicatat & saldo ${cashResult.affectedTargetName} dikurangi ${AllocationEngine.formatRupiah(nominalTotal)}."
+                else -> "Pengingat baru disimpan."
+            }
+            emitMessage(msg)
         }
         return null
     }
@@ -1146,14 +1303,21 @@ class AturDuitViewModel(
         amount: Long,
         dateIso: String,
         cashOption: com.example.domain.model.DebtPaymentCashOption =
-            com.example.domain.model.DebtPaymentCashOption()
+            com.example.domain.model.DebtPaymentCashOption(),
+        paymentNote: String = ""
     ) {
         if (amount <= 0L) {
             emitMessage("Nominal pembayaran harus lebih dari Rp 0.")
             return
         }
         launchSingleFlightTransaction {
-            val outcome = repository.recordInstallmentPayment(reminderId, amount, dateIso, cashOption)
+            val outcome = repository.recordInstallmentPayment(
+                reminderId = reminderId,
+                amount = amount,
+                dateIso = dateIso,
+                cashOption = cashOption,
+                paymentNote = paymentNote
+            )
             notificationService.rescheduleAll()
             _uiState.update { it.copy(reminderCheckNowMillis = System.currentTimeMillis()) }
             if (outcome != null) {
@@ -2341,6 +2505,150 @@ class AturDuitViewModel(
         return "laporan-atur-duit-$slug.$extension"
     }
 
+    // ==================== PEMBARUAN APLIKASI (GITHUB RELEASES) ====================
+
+    fun saveAppUpdateRepo(rawInput: String): String? {
+        onUserInteraction()
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) {
+            val cleared = _uiState.value.appUpdateConfig.copy(
+                repoSlug = "",
+                dismissedVersionTag = ""
+            )
+            appUpdateStorage.saveConfig(cleared)
+            _uiState.update {
+                it.copy(
+                    appUpdateConfig = cleared,
+                    appUpdateStatus = AppUpdateStatus.Idle
+                )
+            }
+            emitMessage("Repositori GitHub dikosongkan.")
+            return null
+        }
+
+        val normalized = AppUpdateEngine.normalizeRepoSlug(trimmed)
+            ?: return "Format tidak valid. Masukkan seperti: username/nama-repo atau URL GitHub."
+
+        val repoChanged = normalized != _uiState.value.appUpdateConfig.repoSlug
+        val updated = _uiState.value.appUpdateConfig.copy(
+            repoSlug = normalized,
+            dismissedVersionTag = if (repoChanged) "" else _uiState.value.appUpdateConfig.dismissedVersionTag
+        )
+        appUpdateStorage.saveConfig(updated)
+        _uiState.update { it.copy(appUpdateConfig = updated) }
+        checkForAppUpdate(silent = false)
+        return null
+    }
+
+    fun setAutoUpdateCheckEnabled(enabled: Boolean) {
+        onUserInteraction()
+        val updated = _uiState.value.appUpdateConfig.copy(autoCheckEnabled = enabled)
+        appUpdateStorage.saveConfig(updated)
+        _uiState.update { it.copy(appUpdateConfig = updated) }
+        if (enabled && updated.repoSlug.isNotBlank() && _uiState.value.appUpdateStatus is AppUpdateStatus.Idle) {
+            checkForAppUpdate(silent = true)
+        }
+    }
+
+    fun checkForAppUpdate(silent: Boolean = false) {
+        val state = _uiState.value
+        val slug = state.appUpdateConfig.repoSlug.trim()
+        if (slug.isEmpty()) {
+            if (!silent) {
+                emitMessage("Masukkan repositori GitHub terlebih dahulu di Pengaturan → Pembaruan Aplikasi.")
+            }
+            return
+        }
+        if (state.appUpdateStatus is AppUpdateStatus.Checking) return
+
+        _uiState.update { it.copy(appUpdateStatus = AppUpdateStatus.Checking) }
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val result = appUpdateChecker.fetchLatestRelease(slug)
+            val currentVersion = currentVersionProvider().ifBlank { "1.0" }
+
+            result.fold(
+                onSuccess = { release ->
+                    val updatedCfg = _uiState.value.appUpdateConfig.copy(lastCheckedMillis = now)
+                    appUpdateStorage.saveConfig(updatedCfg)
+                    val isNewer = AppUpdateEngine.isNewerVersion(release.tagName, currentVersion)
+                    if (isNewer) {
+                        val isDismissed = if (!silent) {
+                            false
+                        } else {
+                            updatedCfg.dismissedVersionTag.equals(release.tagName, ignoreCase = true)
+                        }
+                        val nextCfg = if (!silent && updatedCfg.dismissedVersionTag.isNotEmpty()) {
+                            updatedCfg.copy(dismissedVersionTag = "").also { appUpdateStorage.saveConfig(it) }
+                        } else {
+                            updatedCfg
+                        }
+                        _uiState.update {
+                            it.copy(
+                                appUpdateConfig = nextCfg,
+                                appUpdateStatus = AppUpdateStatus.UpdateAvailable(
+                                    currentVersion = currentVersion,
+                                    release = release,
+                                    isDismissed = isDismissed,
+                                    checkedAtMillis = now
+                                )
+                            )
+                        }
+                        if (!silent) {
+                            emitMessage("Versi baru ${release.tagName} tersedia!")
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                appUpdateConfig = updatedCfg,
+                                appUpdateStatus = AppUpdateStatus.UpToDate(
+                                    currentVersion = currentVersion,
+                                    latestTag = release.tagName,
+                                    checkedAtMillis = now
+                                )
+                            )
+                        }
+                        if (!silent) {
+                            emitMessage("Aplikasi sudah versi terbaru ($currentVersion).")
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: "Gagal memeriksa pembaruan."
+                    _uiState.update {
+                        it.copy(
+                            appUpdateStatus = if (silent) {
+                                AppUpdateStatus.Idle
+                            } else {
+                                AppUpdateStatus.Error(message = msg, checkedAtMillis = now)
+                            }
+                        )
+                    }
+                    if (!silent) {
+                        emitMessage(msg)
+                    }
+                }
+            )
+        }
+    }
+
+    fun dismissAppUpdateBanner() {
+        onUserInteraction()
+        val status = _uiState.value.appUpdateStatus
+        if (status is AppUpdateStatus.UpdateAvailable) {
+            val updatedCfg = _uiState.value.appUpdateConfig.copy(
+                dismissedVersionTag = status.release.tagName
+            )
+            appUpdateStorage.saveConfig(updatedCfg)
+            _uiState.update {
+                it.copy(
+                    appUpdateConfig = updatedCfg,
+                    appUpdateStatus = status.copy(isDismissed = true)
+                )
+            }
+        }
+    }
+
     fun notifyMessage(message: String) {
         emitMessage(message)
     }
@@ -2358,7 +2666,10 @@ class AturDuitViewModel(
         private val aiConfigStorage: AiConfigStorage = InMemoryAiConfigStorage(),
         private val financialAdviceProvider: FinancialAdviceProvider = FirebaseFinancialAdviceService(aiConfigStorage),
         private val aiQuickExpenseProvider: AiQuickExpenseProvider = FirebaseAiQuickExpenseService(aiConfigStorage),
-        private val themePreferenceStorage: ThemePreferenceStorage = InMemoryThemePreferenceStorage()
+        private val themePreferenceStorage: ThemePreferenceStorage = InMemoryThemePreferenceStorage(),
+        private val appUpdateStorage: AppUpdateStorage = InMemoryAppUpdateStorage(),
+        private val appUpdateChecker: AppUpdateChecker = GitHubAppUpdateChecker(),
+        private val currentVersionProvider: () -> String = { BuildConfig.VERSION_NAME }
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -2370,7 +2681,10 @@ class AturDuitViewModel(
                     aiConfigStorage = aiConfigStorage,
                     financialAdviceProvider = financialAdviceProvider,
                     aiQuickExpenseProvider = aiQuickExpenseProvider,
-                    themePreferenceStorage = themePreferenceStorage
+                    themePreferenceStorage = themePreferenceStorage,
+                    appUpdateStorage = appUpdateStorage,
+                    appUpdateChecker = appUpdateChecker,
+                    currentVersionProvider = currentVersionProvider
                 ) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

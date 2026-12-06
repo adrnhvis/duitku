@@ -2,7 +2,9 @@ package com.example
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -149,6 +151,8 @@ import com.example.ui.viewmodel.AppTab
 import com.example.ui.viewmodel.AturDuitViewModel
 import com.example.ui.viewmodel.SettingsSection
 import com.example.ui.viewmodel.UiMessageEvent
+import com.example.update.AndroidAppUpdateStorage
+import com.example.update.GitHubAppUpdateChecker
 
 class MainActivity : ComponentActivity() {
 
@@ -184,6 +188,8 @@ class MainActivity : ComponentActivity() {
         val financialAdviceService = FirebaseFinancialAdviceService(aiConfigStorage)
         val aiQuickExpenseService = FirebaseAiQuickExpenseService(aiConfigStorage)
         val themePreferenceStorage = AndroidThemePreferenceStorage(applicationContext)
+        val appUpdateStorage = AndroidAppUpdateStorage(applicationContext)
+        val appUpdateChecker = GitHubAppUpdateChecker()
 
         setContent {
             val viewModel: AturDuitViewModel = viewModel(
@@ -194,7 +200,9 @@ class MainActivity : ComponentActivity() {
                     aiConfigStorage = aiConfigStorage,
                     financialAdviceProvider = financialAdviceService,
                     aiQuickExpenseProvider = aiQuickExpenseService,
-                    themePreferenceStorage = themePreferenceStorage
+                    themePreferenceStorage = themePreferenceStorage,
+                    appUpdateStorage = appUpdateStorage,
+                    appUpdateChecker = appUpdateChecker
                 )
             )
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -746,7 +754,16 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
                                                     viewModel.navigateToSidebar(AppDestination.DailyNotes)
                                                 },
                                                 onSaveDailyCashClose = viewModel::saveDailyCashClose,
-                                                onDeleteDailyCashClose = viewModel::deleteDailyCashClose
+                                                onDeleteDailyCashClose = viewModel::deleteDailyCashClose,
+                                                onOpenUpdateSettings = {
+                                                    viewModel.navigateToSidebar(AppDestination.Settings(SettingsSection.AppUpdate))
+                                                },
+                                                onOpenUpdateDownload = { url ->
+                                                    openExternalUrl(context, url) { msg ->
+                                                        viewModel.notifyMessage(msg)
+                                                    }
+                                                },
+                                                onDismissUpdateBanner = viewModel::dismissAppUpdateBanner
                                             )
 
                                             AppTab.Positions -> PositionsScreen(
@@ -821,7 +838,9 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
                                         AppDestination.DebtsReceivables -> DebtsReceivablesScreen(
                                             uiState = uiState,
                                             onSelectDebtType = viewModel::selectDebtType,
-                                            onSaveReminder = viewModel::saveReminder,
+                                            onSearchQueryChange = viewModel::setDebtSearchQuery,
+                                            onSelectPersonFilter = viewModel::selectDebtPerson,
+                                            onSaveDebtReminder = viewModel::saveDebtReminder,
                                             onToggleStatus = viewModel::toggleReminderStatus,
                                             onDeleteReminder = viewModel::deleteReminder,
                                             onRecordPayment = viewModel::recordInstallmentPayment
@@ -892,6 +911,14 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
                                             onImportJsonClick = {
                                                 importJsonLauncher.launch(arrayOf("application/json", "*/*"))
                                             },
+                                            onSaveAppUpdateRepo = viewModel::saveAppUpdateRepo,
+                                            onToggleAutoUpdateCheck = viewModel::setAutoUpdateCheckEnabled,
+                                            onCheckForAppUpdate = { viewModel.checkForAppUpdate(silent = false) },
+                                            onOpenUpdateDownload = { url ->
+                                                openExternalUrl(context, url) { msg ->
+                                                    viewModel.notifyMessage(msg)
+                                                }
+                                            },
                                             onResetAllData = viewModel::resetAllData,
                                             onRunBuiltInTests = viewModel::runBuiltInTests
                                         )
@@ -924,6 +951,7 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
             isOpen = uiState.isSidebarOpen && !uiState.appLockState.isLocked,
             currentDestination = uiState.currentDestination,
             hasUrgentDebtOrReceivable = urgentDebtCount > 0,
+            hasAvailableUpdate = uiState.hasAvailableUpdateDot,
             onClose = viewModel::closeSidebar,
             onSelectDestination = viewModel::navigateToSidebar,
             onOpenCashClose = {
@@ -1157,4 +1185,26 @@ private fun MissedRemindersDialog(
             }
         }
     )
+}
+
+private fun openExternalUrl(
+    context: Context,
+    url: String,
+    onError: (String) -> Unit
+) {
+    val cleanUrl = url.trim()
+    if (!cleanUrl.startsWith("https://", ignoreCase = true) &&
+        !cleanUrl.startsWith("http://", ignoreCase = true)
+    ) {
+        onError("Tautan unduhan tidak valid.")
+        return
+    }
+    runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }.onFailure {
+        onError("Tidak ada browser yang tersedia untuk membuka tautan pembaruan.")
+    }
 }

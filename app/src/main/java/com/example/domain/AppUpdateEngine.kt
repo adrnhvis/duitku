@@ -1,0 +1,317 @@
+package com.example.domain
+
+data class GitHubReleaseInfo(
+    val tagName: String,
+    val versionName: String,
+    val title: String,
+    val changelog: String,
+    val htmlUrl: String,
+    val apkDownloadUrl: String?,
+    val apkFileName: String?,
+    val publishedAt: String = ""
+) {
+    val preferredDownloadUrl: String
+        get() = apkDownloadUrl?.takeIf { it.isNotBlank() } ?: htmlUrl
+}
+
+/**
+ * Logika murni untuk normalisasi repositori GitHub, parsing JSON GitHub Releases API,
+ * dan perbandingan versi SemVer tanpa ketergantungan framework Android atau org.json.
+ */
+object AppUpdateEngine {
+
+    private val SLUG_SEGMENT_REGEX = Regex("^[A-Za-z0-9_.-]+$")
+
+    /**
+     * Mengubah input berupa `owner/repo` atau URL GitHub penuh menjadi slug `owner/repo` yang bersih.
+     * Mengembalikan null jika format tidak valid.
+     */
+    fun normalizeRepoSlug(rawInput: String): String? {
+        var cleaned = rawInput.trim()
+        if (cleaned.isEmpty()) return null
+
+        cleaned = cleaned
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .removePrefix("www.")
+
+        if (cleaned.startsWith("github.com/", ignoreCase = true)) {
+            cleaned = cleaned.substring("github.com/".length)
+        } else if (cleaned.equals("github.com", ignoreCase = true)) {
+            return null
+        } else if ("://" in cleaned || "." in cleaned.substringBefore("/")) {
+            return null
+        }
+
+        val segments = cleaned
+            .trim('/')
+            .split('/')
+            .filter { it.isNotBlank() }
+
+        if (segments.size < 2) return null
+
+        val owner = segments[0]
+        val repo = segments[1].removeSuffix(".git")
+
+        if (owner == "." || owner == ".." || repo == "." || repo == "..") return null
+        if (!SLUG_SEGMENT_REGEX.matches(owner) || !SLUG_SEGMENT_REGEX.matches(repo)) return null
+
+        return "$owner/$repo"
+    }
+
+    /**
+     * Mem-parse JSON respons endpoint `/repos/{owner}/{repo}/releases/latest`.
+     */
+    fun parseGitHubReleaseJson(jsonString: String): GitHubReleaseInfo? {
+        if (jsonString.isBlank()) return null
+        return runCatching {
+            val root = SimpleJsonParser(jsonString).parseValue() as? Map<*, *> ?: return null
+            val tagName = (root["tag_name"] as? String)?.trim().orEmpty()
+            val htmlUrl = (root["html_url"] as? String)?.trim().orEmpty()
+            if (tagName.isEmpty() || htmlUrl.isEmpty()) return null
+
+            val isDraft = root["draft"] as? Boolean ?: false
+            if (isDraft) return null
+
+            val rawName = (root["name"] as? String)?.trim().orEmpty()
+            val title = rawName.ifEmpty { tagName }
+            val body = (root["body"] as? String)?.trim().orEmpty()
+            val publishedAt = (root["published_at"] as? String)?.trim().orEmpty()
+
+            var apkUrl: String? = null
+            var apkName: String? = null
+            val assets = root["assets"] as? List<*>
+            if (assets != null) {
+                for (entry in assets) {
+                    val asset = entry as? Map<*, *> ?: continue
+                    val name = (asset["name"] as? String)?.trim().orEmpty()
+                    val downloadUrl = (asset["browser_download_url"] as? String)?.trim().orEmpty()
+                    if (name.endsWith(".apk", ignoreCase = true) &&
+                        downloadUrl.startsWith("https://", ignoreCase = true)
+                    ) {
+                        apkUrl = downloadUrl
+                        apkName = name
+                        break
+                    }
+                }
+            }
+
+            GitHubReleaseInfo(
+                tagName = tagName,
+                versionName = stripVersionPrefix(tagName),
+                title = title,
+                changelog = body,
+                htmlUrl = htmlUrl,
+                apkDownloadUrl = apkUrl,
+                apkFileName = apkName,
+                publishedAt = publishedAt
+            )
+        }.getOrNull()
+    }
+
+    /**
+     * Menghapus awalan `v`/`V` dan spasi dari tag versi.
+     */
+    fun stripVersionPrefix(version: String): String {
+        return version.trim().removePrefix("v").removePrefix("V").trim()
+    }
+
+    private data class ParsedSemVer(
+        val numbers: List<Int>,
+        val prerelease: String
+    )
+
+    private fun parseSemVer(raw: String): ParsedSemVer? {
+        val withoutPrefix = stripVersionPrefix(raw)
+        if (withoutPrefix.isEmpty()) return null
+        val withoutBuild = withoutPrefix.substringBefore('+')
+        val corePart = withoutBuild.substringBefore('-').trim()
+        val prePart = if ('-' in withoutBuild) {
+            withoutBuild.substringAfter('-').trim()
+        } else {
+            ""
+        }
+        val rawSegments = corePart.split('.')
+        if (rawSegments.isEmpty()) return null
+        val nums = rawSegments.map { seg ->
+            seg.toIntOrNull() ?: return null
+        }
+        return ParsedSemVer(numbers = nums, prerelease = prePart)
+    }
+
+    /**
+     * Mengembalikan true jika `latestTag` secara semantik lebih baru daripada `currentVersion`.
+     */
+    fun isNewerVersion(latestTag: String, currentVersion: String): Boolean {
+        val latest = parseSemVer(latestTag)
+        val current = parseSemVer(currentVersion)
+
+        if (latest == null || current == null) {
+            val cleanLatest = stripVersionPrefix(latestTag)
+            val cleanCurrent = stripVersionPrefix(currentVersion)
+            return cleanLatest.isNotEmpty() && cleanLatest != cleanCurrent
+        }
+
+        val maxLen = maxOf(latest.numbers.size, current.numbers.size)
+        for (i in 0 until maxLen) {
+            val l = latest.numbers.getOrElse(i) { 0 }
+            val c = current.numbers.getOrElse(i) { 0 }
+            if (l != c) return l > c
+        }
+
+        if (latest.prerelease.isEmpty() && current.prerelease.isEmpty()) return false
+        if (latest.prerelease.isEmpty()) return true
+        if (current.prerelease.isEmpty()) return false
+        return latest.prerelease > current.prerelease
+    }
+
+    fun cleanChangelogSnippet(rawBody: String, maxChars: Int = 500): String {
+        val trimmed = rawBody.trim()
+        if (trimmed.isEmpty()) return "Tidak ada catatan perubahan tambahan pada rilis ini."
+        val normalized = trimmed
+            .replace("\r\n", "\n")
+            .replace(Regex("\n{3,}"), "\n\n")
+        return if (normalized.length <= maxChars) {
+            normalized
+        } else {
+            normalized.take(maxChars).trimEnd() + "..."
+        }
+    }
+
+    private class SimpleJsonParser(private val src: String) {
+        private var pos = 0
+
+        fun parseValue(): Any? {
+            skipWhitespace()
+            if (pos >= src.length) error("Unexpected EOF")
+            return when (val ch = src[pos]) {
+                '{' -> parseObject()
+                '[' -> parseArray()
+                '"' -> parseString()
+                't', 'f' -> parseBoolean()
+                'n' -> parseNull()
+                '-', in '0'..'9' -> parseNumber()
+                else -> error("Unexpected char '$ch' at $pos")
+            }
+        }
+
+        private fun parseObject(): Map<String, Any?> {
+            pos++ // '{'
+            skipWhitespace()
+            val map = LinkedHashMap<String, Any?>()
+            if (pos < src.length && src[pos] == '}') {
+                pos++
+                return map
+            }
+            while (pos < src.length) {
+                skipWhitespace()
+                if (src[pos] != '"') error("Expected string key at $pos")
+                val key = parseString()
+                skipWhitespace()
+                if (pos >= src.length || src[pos] != ':') error("Expected ':' at $pos")
+                pos++
+                val value = parseValue()
+                map[key] = value
+                skipWhitespace()
+                if (pos < src.length && src[pos] == ',') {
+                    pos++
+                    continue
+                }
+                if (pos < src.length && src[pos] == '}') {
+                    pos++
+                    return map
+                }
+                error("Expected ',' or '}' at $pos")
+            }
+            error("Unterminated object")
+        }
+
+        private fun parseArray(): List<Any?> {
+            pos++ // '['
+            skipWhitespace()
+            val list = ArrayList<Any?>()
+            if (pos < src.length && src[pos] == ']') {
+                pos++
+                return list
+            }
+            while (pos < src.length) {
+                list.add(parseValue())
+                skipWhitespace()
+                if (pos < src.length && src[pos] == ',') {
+                    pos++
+                    continue
+                }
+                if (pos < src.length && src[pos] == ']') {
+                    pos++
+                    return list
+                }
+                error("Expected ',' or ']' at $pos")
+            }
+            error("Unterminated array")
+        }
+
+        private fun parseString(): String {
+            pos++ // '"'
+            val sb = StringBuilder()
+            while (pos < src.length) {
+                val ch = src[pos++]
+                if (ch == '"') return sb.toString()
+                if (ch == '\\') {
+                    if (pos >= src.length) error("Unterminated escape")
+                    when (val esc = src[pos++]) {
+                        '"', '\\', '/' -> sb.append(esc)
+                        'b' -> sb.append('\b')
+                        'f' -> sb.append('\u000C')
+                        'n' -> sb.append('\n')
+                        'r' -> sb.append('\r')
+                        't' -> sb.append('\t')
+                        'u' -> {
+                            val hex = src.substring(pos, (pos + 4).coerceAtMost(src.length))
+                            sb.append(hex.toInt(16).toChar())
+                            pos += 4
+                        }
+                        else -> sb.append(esc)
+                    }
+                } else {
+                    sb.append(ch)
+                }
+            }
+            error("Unterminated string")
+        }
+
+        private fun parseBoolean(): Boolean {
+            return if (src.startsWith("true", pos)) {
+                pos += 4
+                true
+            } else if (src.startsWith("false", pos)) {
+                pos += 5
+                false
+            } else {
+                error("Invalid boolean at $pos")
+            }
+        }
+
+        private fun parseNull(): Any? {
+            if (src.startsWith("null", pos)) {
+                pos += 4
+                return null
+            }
+            error("Invalid null at $pos")
+        }
+
+        private fun parseNumber(): Number {
+            val start = pos
+            while (pos < src.length && src[pos] in "0123456789+-.eE") {
+                pos++
+            }
+            val token = src.substring(start, pos)
+            return token.toLongOrNull() ?: token.toDouble()
+        }
+
+        private fun skipWhitespace() {
+            while (pos < src.length && src[pos].isWhitespace()) {
+                pos++
+            }
+        }
+    }
+}

@@ -111,6 +111,54 @@ object DailyExpenseEngine {
             .sumOf { it.nominal }
     }
 
+    fun isBalanceSource(sumberPosId: String?): Boolean {
+        return sumberPosId == AllocationEngine.BUFFER_POS_ID ||
+            sumberPosId == AllocationEngine.JAJAN_POS_ID
+    }
+
+    fun effectiveAvailableBalance(
+        sourceId: String?,
+        bufferBalance: Long,
+        jajanBalance: Long,
+        previousRecord: DailyExpenseRecord? = null
+    ): Long? {
+        val refund = if (previousRecord != null &&
+            previousRecord.linkedPosExpenseId == null &&
+            previousRecord.sumberPosId == sourceId
+        ) {
+            previousRecord.nominal
+        } else {
+            0L
+        }
+        return when (sourceId) {
+            AllocationEngine.BUFFER_POS_ID -> bufferBalance + refund
+            AllocationEngine.JAJAN_POS_ID -> jajanBalance + refund
+            else -> null
+        }
+    }
+
+    fun validateFundingBalance(
+        sourceId: String?,
+        nominal: Long,
+        bufferBalance: Long,
+        jajanBalance: Long,
+        previousRecord: DailyExpenseRecord? = null
+    ): String? {
+        if (!isBalanceSource(sourceId) || nominal <= 0L) return null
+        val available = effectiveAvailableBalance(
+            sourceId = sourceId,
+            bufferBalance = bufferBalance,
+            jajanBalance = jajanBalance,
+            previousRecord = previousRecord
+        ) ?: return null
+        if (nominal > available) {
+            val sourceLabel = resolveSourceName(sourceId, emptyList())
+            val shortage = nominal - available
+            return "Saldo $sourceLabel tidak mencukupi (tersedia ${AllocationEngine.formatRupiah(available)}, kurang ${AllocationEngine.formatRupiah(shortage)})."
+        }
+        return null
+    }
+
     fun resolveSourceId(sumberPosId: String?): String {
         return sumberPosId?.takeIf { it.isNotBlank() } ?: SOURCE_MANUAL_ID
     }
@@ -648,10 +696,13 @@ object DailyExpenseEngine {
                 rawKatId.isNotEmpty() && validCategoryIds.contains(rawKatId) -> rawKatId
                 else -> CAT_LAINNYA_ID
             }
-            val sumberPosId = if (jenis == DailyExpenseType.POS) {
-                obj.optString("sumber_pos_id", obj.optString("sumberPosId", "")).ifBlank { null }
-            } else {
-                null
+            val rawSourceId = obj.optString("sumber_pos_id", obj.optString("sumberPosId", ""))
+                .trim()
+                .ifBlank { null }
+            val sumberPosId = when {
+                jenis == DailyExpenseType.POS -> rawSourceId
+                isBalanceSource(rawSourceId) -> rawSourceId
+                else -> null
             }
             val linkedPosId = obj.optString("linked_pos_expense_id", "").ifBlank { null }
 

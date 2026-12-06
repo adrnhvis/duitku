@@ -32,16 +32,21 @@ import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -65,13 +70,17 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.ai.AiConnectionMode
 import com.example.ai.AiModelPreset
 import com.example.domain.AllocationEngine
+import com.example.domain.AppUpdateEngine
 import com.example.domain.model.CategoryLimitPeriod
 import com.example.notification.NotificationPermissionStatus
 import com.example.security.AutoLockTimeout
 import com.example.ui.components.AiConfigSettingsSection
+import com.example.ui.components.AlertBanner
+import com.example.ui.components.BannerTone
 import com.example.ui.components.CategoryManager
 import com.example.ui.components.MoneyInput
 import com.example.ui.components.SectionCard
@@ -82,6 +91,7 @@ import com.example.ui.theme.LocalSemanticColors
 import com.example.ui.theme.ThemeMode
 import com.example.ui.viewmodel.AturDuitUiState
 import com.example.ui.viewmodel.SettingsSection
+import com.example.update.AppUpdateStatus
 import kotlin.math.roundToInt
 
 /**
@@ -118,6 +128,10 @@ fun SettingsScreen(
     onExportJsonClick: () -> Unit,
     onExportCsvClick: () -> Unit,
     onImportJsonClick: () -> Unit,
+    onSaveAppUpdateRepo: (String) -> String? = { null },
+    onToggleAutoUpdateCheck: (Boolean) -> Unit = {},
+    onCheckForAppUpdate: () -> Unit = {},
+    onOpenUpdateDownload: (String) -> Unit = {},
     onResetAllData: () -> Unit,
     onRunBuiltInTests: () -> Unit,
     modifier: Modifier = Modifier
@@ -701,6 +715,253 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 SettingsFootnote(
                     text = "Data tersimpan otomatis di perangkat ini (offline)."
+                )
+            }
+        }
+
+        // 5b. PEMBARUAN APLIKASI (GITHUB RELEASES)
+        if (section == SettingsSection.AppUpdate) {
+            item(key = "settings_app_update") {
+                val updateConfig = uiState.appUpdateConfig
+                val updateStatus = uiState.appUpdateStatus
+                var repoInput by remember(updateConfig.repoSlug) {
+                    mutableStateOf(updateConfig.repoSlug)
+                }
+                var repoError by remember { mutableStateOf<String?>(null) }
+
+                SettingsGroupHeader("PEMBARUAN APLIKASI")
+                Spacer(modifier = Modifier.height(8.dp))
+                SectionCard(modifier = Modifier.testTag("app_update_settings_card")) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Versi Terpasang",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = sem.mutedText
+                            )
+                        }
+                        when (updateStatus) {
+                            is AppUpdateStatus.UpdateAvailable -> {
+                                StatusPillBadge(
+                                    text = "Baru ${updateStatus.release.tagName}",
+                                    isSuccess = false
+                                )
+                            }
+                            is AppUpdateStatus.UpToDate -> {
+                                StatusPillBadge(
+                                    text = "Terbaru",
+                                    isSuccess = true
+                                )
+                            }
+                            else -> Unit
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    HorizontalDivider(color = sem.cardBorder.copy(alpha = 0.7f))
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    OutlinedTextField(
+                        value = repoInput,
+                        onValueChange = {
+                            repoInput = it
+                            repoError = null
+                        },
+                        label = { Text("Repositori GitHub (owner/repo atau URL)") },
+                        placeholder = { Text("Contoh: username/atur-duit-harian") },
+                        singleLine = true,
+                        isError = repoError != null,
+                        supportingText = repoError?.let { err -> { Text(err) } },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("update_repo_input")
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val err = onSaveAppUpdateRepo(repoInput)
+                                repoError = err
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("save_update_repo_button"),
+                            shape = MaterialTheme.shapes.small
+                        ) {
+                            Text("Simpan Repo")
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    HorizontalDivider(color = sem.cardBorder.copy(alpha = 0.7f))
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Cek Pembaruan Otomatis",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Periksa rilis GitHub terbaru saat membuka aplikasi",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = sem.mutedText
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = updateConfig.autoCheckEnabled,
+                            onCheckedChange = onToggleAutoUpdateCheck,
+                            modifier = Modifier.testTag("auto_update_check_toggle")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(
+                        onClick = onCheckForAppUpdate,
+                        enabled = updateStatus !is AppUpdateStatus.Checking && updateConfig.repoSlug.isNotBlank(),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("check_update_now_button")
+                    ) {
+                        if (updateStatus is AppUpdateStatus.Checking) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Memeriksa GitHub Releases...")
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Cek Pembaruan Sekarang")
+                        }
+                    }
+
+                    when (updateStatus) {
+                        is AppUpdateStatus.UpdateAvailable -> {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("update_available_card")
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SystemUpdate,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Tersedia ${updateStatus.release.title}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "Tag rilis: ${updateStatus.release.tagName}" +
+                                            if (!updateStatus.release.apkFileName.isNullOrBlank()) {
+                                                " • File: ${updateStatus.release.apkFileName}"
+                                            } else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = sem.mutedText
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        text = AppUpdateEngine.cleanChangelogSnippet(updateStatus.release.changelog),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Button(
+                                        onClick = {
+                                            onOpenUpdateDownload(updateStatus.release.preferredDownloadUrl)
+                                        },
+                                        shape = MaterialTheme.shapes.small,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("download_update_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.OpenInNew,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            if (!updateStatus.release.apkDownloadUrl.isNullOrBlank()) {
+                                                "Unduh APK di Browser"
+                                            } else {
+                                                "Buka Halaman Release di Browser"
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        is AppUpdateStatus.UpToDate -> {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            AlertBanner(tone = BannerTone.Success) {
+                                Text(
+                                    text = "Anda sudah menggunakan versi terbaru (v${updateStatus.currentVersion}).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+
+                        is AppUpdateStatus.Error -> {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            AlertBanner(tone = BannerTone.Danger) {
+                                Text(
+                                    text = updateStatus.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+
+                        else -> Unit
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsFootnote(
+                    text = "Saat ada push atau rilis baru di GitHub, GitHub Actions otomatis membuat APK di halaman GitHub Releases. Ketuk tombol unduh untuk mengambil APK terbaru lewat browser."
                 )
             }
         }
