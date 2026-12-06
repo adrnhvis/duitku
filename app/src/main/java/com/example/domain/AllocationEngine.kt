@@ -33,6 +33,11 @@ object AllocationEngine {
     const val BUFFER_POS_ID = "__buffer__"
     const val JAJAN_POS_ID = "__jajan__"
 
+    fun isObligationPriorityPos(posId: String, priority: Int?): Boolean {
+        if (posId == BUFFER_POS_ID || posId == JAJAN_POS_ID) return false
+        return priority == 1 || priority == 2
+    }
+
     fun createDefaultSnapshot(): AppDataSnapshot {
         val target = 35_000L
         val defaultPositions = listOf(
@@ -214,14 +219,14 @@ object AllocationEngine {
             val filled = row?.filled ?: 0L
             val oldShortage = row?.shortage ?: 0L
             pos.copy(
-                balance = max(0L, pos.balance - filled - paid),
+                balance = pos.balance - filled - paid,
                 shortfall = max(0L, pos.shortfall - oldShortage) + paid
             )
         }
         return snapshot.copy(
             positions = updatedPositions,
-            bufferBalance = max(0L, snapshot.bufferBalance - result.bufferAdded),
-            jajanBalance = max(0L, snapshot.jajanBalance - result.jajanAdded)
+            bufferBalance = snapshot.bufferBalance - result.bufferAdded,
+            jajanBalance = snapshot.jajanBalance - result.jajanAdded
         )
     }
 
@@ -329,7 +334,7 @@ object AllocationEngine {
             val deltaShortfall = (newShortAdded - newPaid) - (oldShortAdded - oldPaid)
 
             pos.copy(
-                balance = max(0L, pos.balance + deltaBalance),
+                balance = pos.balance + deltaBalance,
                 shortfall = max(0L, pos.shortfall + deltaShortfall)
             )
         }
@@ -339,8 +344,8 @@ object AllocationEngine {
 
         return snapshot.copy(
             positions = updatedPositions,
-            bufferBalance = max(0L, snapshot.bufferBalance + deltaBuffer),
-            jajanBalance = max(0L, snapshot.jajanBalance + deltaJajan)
+            bufferBalance = snapshot.bufferBalance + deltaBuffer,
+            jajanBalance = snapshot.jajanBalance + deltaJajan
         )
     }
 
@@ -1121,21 +1126,69 @@ object AllocationEngine {
         return obj.toString()
     }
 
+    internal fun sanitizeIsoDateOrFallback(raw: String?, fallback: String = todayIso()): String {
+        val candidate = raw?.trim().orEmpty()
+        if (!Regex("""\d{4}-\d{2}-\d{2}""").matches(candidate)) return fallback
+        return try {
+            val parser = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                isLenient = false
+            }
+            if (parser.parse(candidate) != null) candidate else fallback
+        } catch (_: Exception) {
+            fallback
+        }
+    }
+
+    internal fun validateBackupPosition(
+        id: String,
+        name: String,
+        percent: Double,
+        priority: Int,
+        balance: Long,
+        shortfall: Long,
+        goalBalance: Long?
+    ): BudgetPosition {
+        val cleanId = id.trim()
+        val cleanName = name.trim()
+        if (cleanId.isEmpty() || cleanName.isEmpty() || !percent.isFinite() || percent <= 0.0 || percent > 100.0) {
+            throw IllegalArgumentException("Data pos pada cadangan tidak valid.")
+        }
+        return BudgetPosition(
+            id = cleanId,
+            name = cleanName,
+            percent = percent,
+            priority = priority.coerceAtLeast(1),
+            balance = balance,
+            shortfall = max(0L, shortfall),
+            goalBalance = goalBalance?.takeIf { it > 0L }
+        )
+    }
+
+    internal fun validateBackupPositionsTotalPercent(positions: List<BudgetPosition>) {
+        if (positions.isEmpty()) throw IllegalArgumentException("Daftar pos kosong.")
+        val totalPercent = positions.sumOf { it.percent }
+        if (!totalPercent.isFinite() || totalPercent > 100.05) {
+            throw IllegalArgumentException("Total persentase pos melebihi 100%.")
+        }
+    }
+
     fun allocationResultFromJson(jsonStr: String): AllocationResult {
         val obj = JSONObject(jsonStr)
         val rowsArr = obj.optJSONArray("rows") ?: JSONArray()
         val rows = mutableListOf<AllocationRow>()
         for (i in 0 until rowsArr.length()) {
-            val rObj = rowsArr.getJSONObject(i)
+            val rObj = rowsArr.optJSONObject(i) ?: continue
+            val rawPercent = rObj.optDouble("percent", 0.0)
+            val safePercent = if (rawPercent.isFinite() && rawPercent >= 0.0) rawPercent else 0.0
             rows.add(
                 AllocationRow(
-                    posId = rObj.optString("id", rObj.optString("posId")),
-                    name = rObj.optString("name"),
-                    percent = rObj.optDouble("percent", 0.0),
-                    priority = rObj.optInt("priority", i + 1),
-                    target = rObj.optLong("target", 0L),
-                    filled = rObj.optLong("filled", 0L),
-                    shortage = rObj.optLong("shortage", 0L)
+                    posId = rObj.optString("id", rObj.optString("posId")).ifBlank { "pos-${i + 1}" },
+                    name = rObj.optString("name", "Pos"),
+                    percent = safePercent,
+                    priority = rObj.optInt("priority", i + 1).coerceAtLeast(1),
+                    target = max(0L, rObj.optLong("target", 0L)),
+                    filled = max(0L, rObj.optLong("filled", 0L)),
+                    shortage = max(0L, rObj.optLong("shortage", 0L))
                 )
             )
         }
@@ -1146,19 +1199,19 @@ object AllocationEngine {
             val keys = paidObj.keys()
             while (keys.hasNext()) {
                 val key = keys.next()
-                paidMap[key] = paidObj.optLong(key, 0L)
+                paidMap[key] = max(0L, paidObj.optLong(key, 0L))
             }
         }
 
         return AllocationResult(
-            income = obj.optLong("income", 0L),
-            totalTarget = obj.optLong("totalTarget", 0L),
+            income = max(0L, obj.optLong("income", 0L)),
+            totalTarget = max(0L, obj.optLong("totalTarget", 0L)),
             isEnough = obj.optBoolean("isEnough", false),
             rows = rows,
             paidShortfalls = paidMap,
-            bufferAdded = obj.optLong("bufferAdded", 0L),
-            jajanAdded = obj.optLong("jajanAdded", 0L),
-            jajanTargetFromPercent = obj.optLong("jajanTargetFromPercent", 0L)
+            bufferAdded = max(0L, obj.optLong("bufferAdded", 0L)),
+            jajanAdded = max(0L, obj.optLong("jajanAdded", 0L)),
+            jajanTargetFromPercent = max(0L, obj.optLong("jajanTargetFromPercent", 0L))
         )
     }
 
@@ -1183,6 +1236,7 @@ object AllocationEngine {
             pObj.put("name", pos.name)
             pObj.put("percent", pos.percent)
             pObj.put("priority", pos.priority)
+            pos.goalBalance?.takeIf { it > 0L }?.let { pObj.put("goalBalance", it) }
             posArr.put(pObj)
             balancesObj.put(pos.id, pos.balance)
             shortfallsObj.put(pos.id, pos.shortfall)
@@ -1222,49 +1276,64 @@ object AllocationEngine {
 
     fun snapshotFromBackupJson(jsonStr: String): AppDataSnapshot {
         val root = JSONObject(jsonStr)
-        if (!root.has("positions") || !root.has("totalTarget")) {
+        if (!root.has("positions") || !root.has("totalTarget") || root.isNull("totalTarget")) {
             throw IllegalArgumentException("Format JSON tidak sesuai.")
         }
-        val totalTarget = root.getLong("totalTarget")
+        val totalTarget = root.optLong("totalTarget", -1L)
         if (totalTarget < 1000L) throw IllegalArgumentException("Target harian tidak valid.")
         val bufferRatio = root.optInt("bufferRatio", 50).coerceIn(0, 100)
-        val bufferBalance = max(0L, root.optLong("bufferBalance", 0L))
-        val jajanBalance = max(0L, root.optLong("jajanBalance", 0L))
+        val bufferBalance = root.optLong("bufferBalance", 0L)
+        val jajanBalance = root.optLong("jajanBalance", 0L)
 
         val balancesObj = root.optJSONObject("balances") ?: JSONObject()
         val shortfallsObj = root.optJSONObject("shortfalls") ?: JSONObject()
 
-        val posArr = root.getJSONArray("positions")
+        val posArr = root.optJSONArray("positions")
+            ?: throw IllegalArgumentException("Daftar pos tidak valid.")
         val positions = mutableListOf<BudgetPosition>()
         for (i in 0 until posArr.length()) {
-            val pObj = posArr.getJSONObject(i)
-            val id = pObj.getString("id")
+            val pObj = posArr.optJSONObject(i) ?: continue
+            val id = pObj.optString("id", "").trim()
+            val name = pObj.optString("name", "").trim()
+            val percent = pObj.optDouble("percent", Double.NaN)
+            val priority = pObj.optInt("priority", i + 1)
+            val goalBalance = if (pObj.has("goalBalance") && !pObj.isNull("goalBalance")) {
+                pObj.optLong("goalBalance", 0L).takeIf { it > 0L }
+            } else {
+                null
+            }
             positions.add(
-                BudgetPosition(
+                validateBackupPosition(
                     id = id,
-                    name = pObj.getString("name"),
-                    percent = pObj.getDouble("percent"),
-                    priority = pObj.getInt("priority"),
-                    balance = max(0L, pObj.optLong("balance", balancesObj.optLong(id, 0L))),
-                    shortfall = max(0L, pObj.optLong("shortfall", shortfallsObj.optLong(id, 0L)))
+                    name = name,
+                    percent = percent,
+                    priority = priority,
+                    balance = pObj.optLong("balance", balancesObj.optLong(id, 0L)),
+                    shortfall = pObj.optLong("shortfall", shortfallsObj.optLong(id, 0L)),
+                    goalBalance = goalBalance
                 )
             )
         }
-        if (positions.isEmpty()) throw IllegalArgumentException("Daftar pos kosong.")
+        validateBackupPositionsTotalPercent(positions)
 
         val histArr = root.optJSONArray("history") ?: JSONArray()
         val history = mutableListOf<DailyHistoryEntry>()
         val now = System.currentTimeMillis()
         for (i in 0 until histArr.length()) {
-            val hObj = histArr.getJSONObject(i)
-            val resObj = hObj.getJSONObject("result")
+            val hObj = histArr.optJSONObject(i) ?: continue
+            val resObj = hObj.optJSONObject("result")
+            val parsedResult = if (resObj != null) {
+                allocationResultFromJson(resObj.toString())
+            } else {
+                emptyAllocationResult(totalTarget)
+            }
             history.add(
                 DailyHistoryEntry(
-                    id = hObj.optString("id", "tx-${now - i}"),
-                    dateIso = hObj.optString("date", todayIso()),
-                    income = hObj.optLong("income", 0L),
-                    result = allocationResultFromJson(resObj.toString()),
-                    createdAtMillis = hObj.optLong("createdAtMillis", now - i)
+                    id = hObj.optString("id", "").ifBlank { "tx-${now - i}" },
+                    dateIso = sanitizeIsoDateOrFallback(hObj.optString("date", "")),
+                    income = max(0L, hObj.optLong("income", 0L)),
+                    result = parsedResult,
+                    createdAtMillis = hObj.optLong("createdAtMillis", now - i).coerceAtLeast(0L)
                 )
             )
         }
@@ -1272,17 +1341,19 @@ object AllocationEngine {
         val expArr = root.optJSONArray("expenses") ?: JSONArray()
         val expenses = mutableListOf<ExpenseEntry>()
         for (i in 0 until expArr.length()) {
-            val eObj = expArr.getJSONObject(i)
+            val eObj = expArr.optJSONObject(i) ?: continue
+            val amount = eObj.optLong("amount", 0L)
+            if (amount <= 0L) continue
             expenses.add(
                 ExpenseEntry(
-                    id = eObj.optString("id", "exp-${now - i}"),
+                    id = eObj.optString("id", "").ifBlank { "exp-${now - i}" },
                     posId = eObj.optString("posId", ""),
-                    posName = eObj.optString("posName", "Pos"),
+                    posName = eObj.optString("posName", "Pos").ifBlank { "Pos" },
                     priority = eObj.optInt("priority", 999),
-                    dateIso = eObj.optString("date", todayIso()),
-                    amount = max(0L, eObj.optLong("amount", 0L)),
+                    dateIso = sanitizeIsoDateOrFallback(eObj.optString("date", "")),
+                    amount = amount,
                     note = eObj.optString("note", ""),
-                    createdAtMillis = eObj.optLong("createdAtMillis", now - i)
+                    createdAtMillis = eObj.optLong("createdAtMillis", now - i).coerceAtLeast(0L)
                 )
             )
         }
@@ -1303,7 +1374,10 @@ object AllocationEngine {
         reminders: List<com.example.domain.model.ReminderItem>,
         lastReminderCheckMillis: Long,
         dailyExpenses: List<com.example.domain.model.DailyExpenseRecord> = emptyList(),
-        expenseCategories: List<com.example.domain.model.ExpenseCategory> = emptyList()
+        expenseCategories: List<com.example.domain.model.ExpenseCategory> = emptyList(),
+        dailyNotes: List<com.example.domain.model.DailyNote> = emptyList(),
+        recurringTemplates: List<com.example.domain.model.RecurringTemplate> = emptyList(),
+        dailyCashCloses: List<com.example.domain.model.DailyCashCloseRecord> = emptyList()
     ): String {
         val root = JSONObject(snapshotToBackupJson(snapshot))
         val remArr = JSONArray()
@@ -1317,6 +1391,62 @@ object AllocationEngine {
         }
         root.put("expenseCategories", DailyExpenseEngine.categoriesToJsonArray(categoriesToSave))
         root.put("dailyExpenses", DailyExpenseEngine.dailyExpensesToJsonArray(dailyExpenses))
+
+        val notesArr = JSONArray()
+        dailyNotes.forEach { note ->
+            val obj = JSONObject().apply {
+                put("id", note.id)
+                put("title", note.title)
+                put("content", note.content)
+                put("noteDateIso", note.noteDateIso)
+                put("categoryKey", note.category.key)
+                put("checklistJson", DailyNoteEngine.checklistToJson(note.checklistItems))
+                put("isPinned", note.isPinned)
+                put("createdAtMillis", note.createdAtMillis)
+                put("updatedAtMillis", note.updatedAtMillis)
+            }
+            notesArr.put(obj)
+        }
+        root.put("dailyNotes", notesArr)
+
+        val templatesArr = JSONArray()
+        recurringTemplates.forEach { tpl ->
+            val obj = JSONObject().apply {
+                put("id", tpl.id)
+                put("name", tpl.name)
+                put("defaultAmount", tpl.defaultAmount)
+                put("flowTypeKey", tpl.flowType.key)
+                put("expenseTypeKey", tpl.expenseType.key)
+                put("kategoriId", tpl.kategoriId)
+                put("frequencyKey", tpl.frequency.key)
+                put("note", tpl.note)
+                if (!tpl.lastUsedDateIso.isNullOrBlank()) {
+                    put("lastUsedDateIso", tpl.lastUsedDateIso)
+                }
+                put("createdAtMillis", tpl.createdAtMillis)
+                put("updatedAtMillis", tpl.updatedAtMillis)
+            }
+            templatesArr.put(obj)
+        }
+        root.put("recurringTemplates", templatesArr)
+
+        val closesArr = JSONArray()
+        dailyCashCloses.forEach { close ->
+            val obj = JSONObject().apply {
+                put("dateIso", close.dateIso)
+                put("openingCash", close.openingCash)
+                put("recordedIncome", close.recordedIncome)
+                put("recordedExpense", close.recordedExpense)
+                put("expectedCash", close.expectedCash)
+                put("actualCash", close.actualCash)
+                put("discrepancy", close.discrepancy)
+                put("note", close.note)
+                put("closedAtMillis", close.closedAtMillis)
+            }
+            closesArr.put(obj)
+        }
+        root.put("dailyCashCloses", closesArr)
+
         return root.toString(2)
     }
 
@@ -1327,7 +1457,11 @@ object AllocationEngine {
         val reminders = mutableListOf<com.example.domain.model.ReminderItem>()
         if (remArr != null) {
             for (i in 0 until remArr.length()) {
-                reminders.add(ReminderEngine.reminderFromJsonObject(remArr.getJSONObject(i)))
+                val rObj = remArr.optJSONObject(i) ?: continue
+                val parsed = ReminderEngine.reminderFromJsonObject(rObj)
+                if (parsed.judul.isNotBlank()) {
+                    reminders.add(parsed)
+                }
             }
         }
         val lastCheck = root.optLong("lastReminderCheckMillis", 0L).coerceAtLeast(0L)
@@ -1337,12 +1471,117 @@ object AllocationEngine {
             arr = root.optJSONArray("dailyExpenses"),
             validCategoryIds = validCategoryIds
         )
+
+        val notesArr = root.optJSONArray("dailyNotes")
+        val dailyNotes = mutableListOf<com.example.domain.model.DailyNote>()
+        if (notesArr != null) {
+            val now = System.currentTimeMillis()
+            for (i in 0 until notesArr.length()) {
+                val nObj = notesArr.optJSONObject(i) ?: continue
+                val checklist = DailyNoteEngine.checklistFromJson(nObj.optString("checklistJson", "[]"))
+                val title = nObj.optString("title", "").trim()
+                val content = nObj.optString("content", "").trim()
+                if (title.isEmpty() && content.isEmpty() && checklist.isEmpty()) continue
+                val noteDateIso = sanitizeIsoDateOrFallback(nObj.optString("noteDateIso", ""))
+                val created = nObj.optLong("createdAtMillis", now - i).coerceAtLeast(0L)
+                val updated = nObj.optLong("updatedAtMillis", created).coerceAtLeast(created)
+                dailyNotes.add(
+                    com.example.domain.model.DailyNote(
+                        id = nObj.optString("id", "note-$i").ifBlank { "note-$i" },
+                        title = title,
+                        content = content,
+                        noteDateIso = noteDateIso,
+                        category = com.example.domain.model.NoteCategory.fromKey(nObj.optString("categoryKey", "umum")),
+                        checklistItems = checklist,
+                        isPinned = nObj.optBoolean("isPinned", false),
+                        createdAtMillis = created,
+                        updatedAtMillis = updated
+                    )
+                )
+            }
+        }
+
+        val templatesArr = root.optJSONArray("recurringTemplates")
+        val recurringTemplates = mutableListOf<com.example.domain.model.RecurringTemplate>()
+        if (templatesArr != null) {
+            val now = System.currentTimeMillis()
+            for (i in 0 until templatesArr.length()) {
+                val tObj = templatesArr.optJSONObject(i) ?: continue
+                val name = tObj.optString("name", "").trim()
+                val amount = tObj.optLong("defaultAmount", 0L)
+                if (name.isEmpty() || amount <= 0L) continue
+                val rawCat = tObj.optString("kategoriId", DailyExpenseEngine.CAT_LAINNYA_ID)
+                val safeCat = if (rawCat in validCategoryIds) rawCat else DailyExpenseEngine.CAT_LAINNYA_ID
+                val parsedExpType = com.example.domain.model.DailyExpenseType.fromKey(tObj.optString("expenseTypeKey", "pribadi"))
+                val safeExpType = if (parsedExpType == com.example.domain.model.DailyExpenseType.POS) {
+                    com.example.domain.model.DailyExpenseType.PRIBADI
+                } else {
+                    parsedExpType
+                }
+                val lastUsedRaw = tObj.optString("lastUsedDateIso", "").trim()
+                val lastUsed = if (lastUsedRaw.isEmpty()) null else sanitizeIsoDateOrFallback(lastUsedRaw, "")
+                    .ifEmpty { null }
+                val created = tObj.optLong("createdAtMillis", now - i).coerceAtLeast(0L)
+                val updated = tObj.optLong("updatedAtMillis", created).coerceAtLeast(created)
+                recurringTemplates.add(
+                    com.example.domain.model.RecurringTemplate(
+                        id = tObj.optString("id", "tpl-$i").ifBlank { "tpl-$i" },
+                        name = name,
+                        defaultAmount = amount,
+                        flowType = com.example.domain.model.RecurringFlowType.fromKey(tObj.optString("flowTypeKey", "expense")),
+                        expenseType = safeExpType,
+                        kategoriId = safeCat,
+                        frequency = com.example.domain.model.RecurringFrequency.fromKey(tObj.optString("frequencyKey", "daily")),
+                        note = tObj.optString("note", "").trim(),
+                        lastUsedDateIso = lastUsed,
+                        createdAtMillis = created,
+                        updatedAtMillis = updated
+                    )
+                )
+            }
+        }
+
+        val closesArr = root.optJSONArray("dailyCashCloses")
+        val dailyCashCloses = mutableListOf<com.example.domain.model.DailyCashCloseRecord>()
+        if (closesArr != null) {
+            val now = System.currentTimeMillis()
+            for (i in 0 until closesArr.length()) {
+                val cObj = closesArr.optJSONObject(i) ?: continue
+                val rawDate = cObj.optString("dateIso", "").trim()
+                if (rawDate.isEmpty()) continue
+                val safeDate = sanitizeIsoDateOrFallback(rawDate, "")
+                if (safeDate.isEmpty()) continue
+                val opening = max(0L, cObj.optLong("openingCash", 0L))
+                val income = max(0L, cObj.optLong("recordedIncome", 0L))
+                val expense = max(0L, cObj.optLong("recordedExpense", 0L))
+                val expected = cObj.optLong("expectedCash", opening + income - expense)
+                val actual = max(0L, cObj.optLong("actualCash", 0L))
+                val discrepancy = cObj.optLong("discrepancy", actual - expected)
+                dailyCashCloses.add(
+                    com.example.domain.model.DailyCashCloseRecord(
+                        dateIso = safeDate,
+                        openingCash = opening,
+                        recordedIncome = income,
+                        recordedExpense = expense,
+                        expectedCash = expected,
+                        actualCash = actual,
+                        discrepancy = discrepancy,
+                        note = cObj.optString("note", "").trim(),
+                        closedAtMillis = cObj.optLong("closedAtMillis", now - i).coerceAtLeast(0L)
+                    )
+                )
+            }
+        }
+
         return com.example.domain.model.FullBackupData(
             snapshot = snapshot,
             reminders = reminders,
             lastReminderCheckMillis = lastCheck,
             dailyExpenses = dailyExpenses,
-            expenseCategories = categories
+            expenseCategories = categories,
+            dailyNotes = dailyNotes,
+            recurringTemplates = recurringTemplates,
+            dailyCashCloses = dailyCashCloses
         )
     }
 

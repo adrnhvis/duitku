@@ -52,4 +52,12 @@
     <string name="btn_reset_data">Reset ke Data Awal</string>
     <string name="card_logic_test">Uji Logika Otomatis</string>
     <string name="btn_run_tests">Jalankan Pengujian Logika</string>
+
+    <!-- Input Cepat AI -->
+    <string name="nav_quick_ai_expense">Input Cepat AI</string>
+    <string name="ai_quick_expense_subtitle">Tulis catatan bebas atau foto struk belanja, lalu konfirmasi sebelum disimpan.</string>
+    <string name="ai_quick_expense_analyze">Analisis Pengeluaran</string>
+    <string name="ai_quick_expense_pick_photo">Pilih Foto Struk</string>
+    <string name="ai_quick_expense_take_photo">Ambil Foto</string>
+    <string name="ai_quick_expense_confirm_selected">Simpan Terpilih</string>
 </resources>

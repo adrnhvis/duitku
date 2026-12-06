@@ -1,42 +1,28 @@
 package com.example.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.DateRange
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,8 +34,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.domain.AllocationEngine
 import com.example.domain.model.DailyHistoryEntry
 import com.example.domain.model.ExpenseEntry
@@ -58,11 +47,11 @@ import com.example.domain.model.ReportPeriodMode
 import com.example.ui.theme.LocalSemanticColors
 
 /**
- * Komponen pemilih rentang waktu (Minggu, Bulan, atau Semua) untuk tab Laporan.
- * Menggabungkan segmented selector mode dan dropdown pemilih minggu/bulan spesifik
- * beserta tombol geser cepat (< / >) dan pilihan kalender.
+ * Pemilih periode laporan satu baris kompak (maksimal 56.dp):
+ * - Chip [Minggu | Bulan | Semua]
+ * - Pemilih bulan "‹ Desember 2026 ›" hanya muncul saat memilih mode Bulan
+ *   (dengan ketuk nama bulan untuk membuka daftar bulan / kalender).
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReportDateRangePicker(
     activeRange: ReportDateRange,
@@ -77,7 +66,6 @@ fun ReportDateRangePicker(
     modifier: Modifier = Modifier
 ) {
     val sem = LocalSemanticColors.current
-    val isReducedMotion = rememberReducedMotion()
 
     var dropdownExpanded by remember { mutableStateOf(false) }
     var showCalendarPicker by remember { mutableStateOf(false) }
@@ -106,273 +94,197 @@ fun ReportDateRangePicker(
         )
     }
 
-    val weekOptions = remember(history, expenses, selectedWeekStartIso) {
-        AllocationEngine.availableWeekStarts(history, expenses, selectedWeekStartIso)
-    }
     val monthOptions = remember(history, expenses, selectedMonthIso) {
         AllocationEngine.availableMonths(history, expenses, selectedMonthIso)
     }
 
-    SectionCard(
-        modifier = modifier.testTag("report_date_range_picker")
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, sem.cardBorder),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .testTag("report_date_range_picker")
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Periode Laporan",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold
-            )
-            activeRange.subtitleLabel?.let { badge ->
-                Text(
-                    text = badge,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        SingleChoiceSegmentedButtonRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("report_period_mode_selector")
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            ReportPeriodMode.entries.forEachIndexed { index, mode ->
-                val isSelected = activeRange.mode == mode
-                SegmentedButton(
-                    selected = isSelected,
-                    onClick = { onSelectMode(mode) },
-                    shape = SegmentedButtonDefaults.itemShape(
-                        index = index,
-                        count = ReportPeriodMode.entries.size
-                    ),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("report_period_mode_${mode.name.lowercase()}")
-                ) {
-                    Text(
-                        text = mode.label,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                    )
+            // Chip kompak [Minggu | Bulan | Semua]
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.testTag("report_period_mode_selector")
+            ) {
+                ReportPeriodMode.entries.forEach { mode ->
+                    val isSelected = activeRange.mode == mode
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                        },
+                        border = if (isSelected) {
+                            BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                        } else {
+                            null
+                        },
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Tab) { onSelectMode(mode) }
+                            .testTag("report_period_mode_${mode.name.lowercase()}")
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = mode.label,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    sem.mutedText
+                                }
+                            )
+                        }
+                    }
                 }
             }
-        }
 
-        AnimatedVisibility(
-            visible = activeRange.mode != ReportPeriodMode.ALL,
-            enter = if (isReducedMotion) fadeIn(tween(0)) else fadeIn(tween(200)) + expandVertically(tween(220)),
-            exit = if (isReducedMotion) fadeOut(tween(0)) else fadeOut(tween(180)) + shrinkVertically(tween(200))
-        ) {
-            Column {
-                Spacer(modifier = Modifier.height(12.dp))
-
+            // Pemilih bulan satu baris "‹ Desember 2026 ›" hanya tampil jika memilih Bulan
+            if (activeRange.mode == ReportPeriodMode.MONTH) {
+                Spacer(modifier = Modifier.width(2.dp))
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(MaterialTheme.shapes.small)
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        onClick = { onShiftPeriod(-1) },
+                    Box(
                         modifier = Modifier
-                            .size(48.dp)
-                            .testTag("report_period_prev_button")
+                            .width(24.dp)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "Bulan sebelumnya"
+                            ) { onShiftPeriod(-1) }
+                            .testTag("report_period_prev_button"),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                            contentDescription = if (activeRange.mode == ReportPeriodMode.WEEK) {
-                                "Minggu sebelumnya"
-                            } else {
-                                "Bulan sebelumnya"
-                            }
+                            contentDescription = "Bulan sebelumnya",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
 
                     Box(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { dropdownExpanded = true }
+                            .padding(horizontal = 2.dp)
+                            .testTag("report_period_dropdown_trigger"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Surface(
-                            shape = MaterialTheme.shapes.small,
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, sem.cardBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clip(MaterialTheme.shapes.small)
-                                .clickable { dropdownExpanded = true }
-                                .testTag("report_period_dropdown_trigger")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DateRange,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = activeRange.displayLabel,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = "Pilih periode dari daftar",
-                                    tint = sem.mutedText,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
+                        Text(
+                            text = activeRange.displayLabel,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
 
                         DropdownMenu(
                             expanded = dropdownExpanded,
                             onDismissRequest = { dropdownExpanded = false },
                             modifier = Modifier.testTag("report_period_dropdown_menu")
                         ) {
-                            if (activeRange.mode == ReportPeriodMode.WEEK) {
-                                weekOptions.forEach { weekStart ->
-                                    val (wStart, wEnd) = AllocationEngine.weekRangeForDate(weekStart)
-                                    val label = AllocationEngine.formatWeekRangeLabel(wStart, wEnd)
-                                    val rel = AllocationEngine.formatWeekRelativeBadge(wStart)
-                                    val fullText = if (rel != null) "$label ($rel)" else label
-                                    val isCurrent = wStart == selectedWeekStartIso
+                            monthOptions.forEach { monthIso ->
+                                val label = AllocationEngine.formatIndonesianMonth(monthIso)
+                                val isCurrent = monthIso == selectedMonthIso
 
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = fullText,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
-                                            )
-                                        },
-                                        trailingIcon = if (isCurrent) {
-                                            {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Check,
-                                                    contentDescription = "Terpilih",
-                                                    tint = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        onClick = {
-                                            dropdownExpanded = false
-                                            onSelectWeekByDate(wStart)
-                                        }
-                                    )
-                                }
-                                HorizontalDivider(color = sem.cardBorder)
                                 DropdownMenuItem(
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.CalendarMonth,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
                                     text = {
                                         Text(
-                                            text = "Pilih minggu di kalender...",
+                                            text = label,
                                             style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.SemiBold
+                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
                                         )
+                                    },
+                                    trailingIcon = if (isCurrent) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = "Terpilih",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    } else {
+                                        null
                                     },
                                     onClick = {
                                         dropdownExpanded = false
-                                        showCalendarPicker = true
-                                    }
-                                )
-                            } else if (activeRange.mode == ReportPeriodMode.MONTH) {
-                                monthOptions.forEach { monthIso ->
-                                    val label = AllocationEngine.formatIndonesianMonth(monthIso)
-                                    val isCurrent = monthIso == selectedMonthIso
-
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = label,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
-                                            )
-                                        },
-                                        trailingIcon = if (isCurrent) {
-                                            {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Check,
-                                                    contentDescription = "Terpilih",
-                                                    tint = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        onClick = {
-                                            dropdownExpanded = false
-                                            onSelectMonth(monthIso)
-                                        }
-                                    )
-                                }
-                                HorizontalDivider(color = sem.cardBorder)
-                                DropdownMenuItem(
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.CalendarMonth,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    text = {
-                                        Text(
-                                            text = "Pilih bulan di kalender...",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    },
-                                    onClick = {
-                                        dropdownExpanded = false
-                                        showCalendarPicker = true
+                                        onSelectMonth(monthIso)
                                     }
                                 )
                             }
+                            HorizontalDivider(color = sem.cardBorder)
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CalendarMonth,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = "Pilih bulan di kalender...",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                },
+                                onClick = {
+                                    dropdownExpanded = false
+                                    showCalendarPicker = true
+                                }
+                            )
                         }
                     }
 
-                    IconButton(
-                        onClick = { onShiftPeriod(1) },
+                    Box(
                         modifier = Modifier
-                            .size(48.dp)
-                            .testTag("report_period_next_button")
+                            .width(24.dp)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "Bulan berikutnya"
+                            ) { onShiftPeriod(1) }
+                            .testTag("report_period_next_button"),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                            contentDescription = if (activeRange.mode == ReportPeriodMode.WEEK) {
-                                "Minggu berikutnya"
-                            } else {
-                                "Bulan berikutnya"
-                            }
+                            contentDescription = "Bulan berikutnya",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }

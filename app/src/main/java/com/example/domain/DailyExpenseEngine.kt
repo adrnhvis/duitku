@@ -1,6 +1,10 @@
 package com.example.domain
 
+import com.example.domain.model.BudgetPosition
 import com.example.domain.model.CategoryBreakdownItem
+import com.example.domain.model.CategoryBudgetStatus
+import com.example.domain.model.CategoryLimitAlertTone
+import com.example.domain.model.CategoryLimitPeriod
 import com.example.domain.model.DailyExpenseDayGroup
 import com.example.domain.model.DailyExpenseMonthSummary
 import com.example.domain.model.DailyExpenseRecord
@@ -8,6 +12,10 @@ import com.example.domain.model.DailyExpenseSuggestion
 import com.example.domain.model.DailyExpenseType
 import com.example.domain.model.DailyHistoryEntry
 import com.example.domain.model.ExpenseCategory
+import com.example.domain.model.ExpenseEntry
+import com.example.domain.model.ExpenseSourceOption
+import com.example.domain.model.NetCashflowSummary
+import com.example.domain.model.SourceBreakdownItem
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.roundToLong
@@ -26,6 +34,7 @@ object DailyExpenseEngine {
     const val CAT_KESEHATAN_ID = "cat_kesehatan"
     const val CAT_LAINNYA_ID = "cat_lainnya"
     const val CAT_PEMBAYARAN_POS_ID = "cat_pembayaran_pos"
+    const val SOURCE_MANUAL_ID = "__manual__"
 
     fun defaultCategories(): List<ExpenseCategory> = listOf(
         ExpenseCategory(id = CAT_MAKAN_ID, nama = "Makan", bawaan = true, isSystemPos = false),
@@ -102,17 +111,76 @@ object DailyExpenseEngine {
             .sumOf { it.nominal }
     }
 
+    fun resolveSourceId(sumberPosId: String?): String {
+        return sumberPosId?.takeIf { it.isNotBlank() } ?: SOURCE_MANUAL_ID
+    }
+
+    fun resolveSourceName(
+        sumberPosId: String?,
+        positions: List<BudgetPosition>
+    ): String {
+        val cleanId = sumberPosId?.takeIf { it.isNotBlank() } ?: return "Catatan Manual"
+        return when (cleanId) {
+            SOURCE_MANUAL_ID -> "Catatan Manual"
+            AllocationEngine.BUFFER_POS_ID -> "Dana Penyangga"
+            AllocationEngine.JAJAN_POS_ID -> "Jajan"
+            else -> positions.find { it.id == cleanId }?.name ?: "Pos Lainnya"
+        }
+    }
+
+    fun availableSourceOptions(
+        records: List<DailyExpenseRecord>,
+        positions: List<BudgetPosition>
+    ): List<ExpenseSourceOption> {
+        val options = linkedMapOf<String, String>()
+        options[SOURCE_MANUAL_ID] = "Catatan Manual"
+        positions.sortedBy { it.priority }.forEach { pos ->
+            options[pos.id] = pos.name
+        }
+        options[AllocationEngine.BUFFER_POS_ID] = "Dana Penyangga"
+        options[AllocationEngine.JAJAN_POS_ID] = "Jajan"
+        records.forEach { rec ->
+            val srcId = resolveSourceId(rec.sumberPosId)
+            if (!options.containsKey(srcId)) {
+                options[srcId] = resolveSourceName(rec.sumberPosId, positions)
+            }
+        }
+        return options.map { (id, name) -> ExpenseSourceOption(id, name) }
+    }
+
+    fun buildMonthSourceBreakdown(
+        records: List<DailyExpenseRecord>,
+        positions: List<BudgetPosition>,
+        monthIso: String
+    ): List<SourceBreakdownItem> {
+        val monthRecords = records.filter { it.tanggal.startsWith(monthIso) }
+        if (monthRecords.isEmpty()) return emptyList()
+        return monthRecords
+            .groupBy { resolveSourceId(it.sumberPosId) }
+            .map { (sourceId, items) ->
+                SourceBreakdownItem(
+                    sourceId = sourceId,
+                    sourceName = resolveSourceName(sourceId, positions),
+                    totalAmount = items.sumOf { it.nominal }
+                )
+            }
+            .filter { it.totalAmount > 0L }
+            .sortedByDescending { it.totalAmount }
+    }
+
     fun filterExpenses(
         records: List<DailyExpenseRecord>,
         monthIso: String,
         jenisFilter: DailyExpenseType? = null,
-        kategoriFilterId: String? = null
+        kategoriFilterId: String? = null,
+        sumberFilterId: String? = null
     ): List<DailyExpenseRecord> {
         return records.filter { rec ->
             val matchMonth = rec.tanggal.startsWith(monthIso)
             val matchJenis = jenisFilter == null || rec.jenis == jenisFilter
             val matchKategori = kategoriFilterId == null || rec.kategoriId == kategoriFilterId
-            matchMonth && matchJenis && matchKategori
+            val matchSumber = sumberFilterId == null || resolveSourceId(rec.sumberPosId) == sumberFilterId
+            matchMonth && matchJenis && matchKategori && matchSumber
         }
     }
 
@@ -189,6 +257,207 @@ object DailyExpenseEngine {
             categoryBreakdown = catBreakdown,
             monthlyJajanCollected = monthlyJajan
         )
+    }
+
+    /**
+     * Total belanja operasional/modal (jenis Jualan) pada tanggal tertentu.
+     */
+    fun dateJualanExpenseTotal(
+        records: List<DailyExpenseRecord>,
+        dateIso: String
+    ): Long {
+        return records
+            .filter { it.tanggal == dateIso && it.jenis == DailyExpenseType.JUALAN }
+            .sumOf { it.nominal }
+    }
+
+    /**
+     * Menghitung Arus Kas Bersih & Laba Usaha untuk rentang tanggal [startIso]..[endIso]
+     * (atau semua waktu jika salah satu null) tanpa menghitung ganda catatan otomatis Pos.
+     */
+    fun buildNetCashflowSummary(
+        history: List<DailyHistoryEntry>,
+        dailyExpenses: List<DailyExpenseRecord>,
+        posExpenses: List<ExpenseEntry>,
+        startIso: String?,
+        endIso: String?
+    ): NetCashflowSummary {
+        val inRange: (String) -> Boolean = { dateIso ->
+            startIso == null || endIso == null || (dateIso >= startIso && dateIso <= endIso)
+        }
+
+        val totalIncome = history
+            .filter { inRange(it.dateIso) }
+            .sumOf { it.income }
+
+        val filteredDaily = dailyExpenses.filter { inRange(it.tanggal) }
+        val jualanTotal = filteredDaily
+            .filter { it.jenis == DailyExpenseType.JUALAN }
+            .sumOf { it.nominal }
+        val pribadiTotal = filteredDaily
+            .filter { it.jenis == DailyExpenseType.PRIBADI }
+            .sumOf { it.nominal }
+
+        val posUsageTotal = posExpenses
+            .filter { inRange(it.dateIso) }
+            .sumOf { it.amount }
+
+        val netBusinessProfit = totalIncome - jualanTotal
+        val totalOutflow = jualanTotal + pribadiTotal + posUsageTotal
+        val netCashflow = totalIncome - totalOutflow
+
+        val businessMarginPercent = if (totalIncome > 0L) {
+            (netBusinessProfit.toDouble() / totalIncome.toDouble()) * 100.0
+        } else {
+            null
+        }
+        val netCashflowPercent = if (totalIncome > 0L) {
+            (netCashflow.toDouble() / totalIncome.toDouble()) * 100.0
+        } else {
+            null
+        }
+
+        return NetCashflowSummary(
+            totalIncome = totalIncome,
+            jualanTotal = jualanTotal,
+            pribadiTotal = pribadiTotal,
+            posUsageTotal = posUsageTotal,
+            netBusinessProfit = netBusinessProfit,
+            totalOutflow = totalOutflow,
+            netCashflow = netCashflow,
+            businessMarginPercent = businessMarginPercent,
+            netCashflowPercent = netCashflowPercent
+        )
+    }
+
+    fun buildMonthNetCashflowSummary(
+        history: List<DailyHistoryEntry>,
+        dailyExpenses: List<DailyExpenseRecord>,
+        posExpenses: List<ExpenseEntry>,
+        monthIso: String
+    ): NetCashflowSummary {
+        val (startIso, endIso) = AllocationEngine.monthDateRange(monthIso)
+        return buildNetCashflowSummary(
+            history = history,
+            dailyExpenses = dailyExpenses,
+            posExpenses = posExpenses,
+            startIso = startIso,
+            endIso = endIso
+        )
+    }
+
+    /**
+     * Mengevaluasi seluruh kategori yang memiliki batas aktif (Harian atau Bulanan).
+     * Mengembalikan daftar terurut dari tingkat peringatan tertinggi (Terlampaui -> Mendekati -> Aman).
+     */
+    fun evaluateCategoryLimits(
+        categories: List<ExpenseCategory>,
+        records: List<DailyExpenseRecord>,
+        referenceMonthIso: String = AllocationEngine.currentMonthIso(),
+        todayIso: String = AllocationEngine.todayIso()
+    ): List<CategoryBudgetStatus> {
+        return categories
+            .filter { it.hasActiveLimit }
+            .map { cat ->
+                val limit = (cat.limitAmount ?: 0L).coerceAtLeast(1L)
+                val spent = when (cat.limitPeriod) {
+                    CategoryLimitPeriod.DAILY -> records
+                        .filter { it.kategoriId == cat.id && it.tanggal == todayIso }
+                        .sumOf { it.nominal }
+                    CategoryLimitPeriod.MONTHLY -> records
+                        .filter { it.kategoriId == cat.id && it.tanggal.startsWith(referenceMonthIso) }
+                        .sumOf { it.nominal }
+                    CategoryLimitPeriod.NONE -> 0L
+                }
+                val refLabel = when (cat.limitPeriod) {
+                    CategoryLimitPeriod.DAILY -> "Hari ini"
+                    CategoryLimitPeriod.MONTHLY -> AllocationEngine.formatIndonesianMonth(referenceMonthIso)
+                    CategoryLimitPeriod.NONE -> ""
+                }
+                buildBudgetStatus(
+                    category = cat,
+                    limitAmount = limit,
+                    period = cat.limitPeriod,
+                    referenceLabel = refLabel,
+                    spentAmount = spent
+                )
+            }
+            .sortedWith(
+                compareByDescending<CategoryBudgetStatus> { statusPriority(it.tone) }
+                    .thenByDescending { it.progressPercent }
+                    .thenBy { it.category.nama.lowercase() }
+            )
+    }
+
+    /**
+     * Menghitung pratinjau pemakaian batas kategori saat pengguna mengetik di formulir pengeluaran,
+     * mengecualikan [editingRecordId] agar nominal lama tidak terhitung ganda saat mengubah catatan.
+     */
+    fun previewCategoryLimitStatus(
+        category: ExpenseCategory,
+        records: List<DailyExpenseRecord>,
+        candidateAmount: Long,
+        candidateDateIso: String,
+        editingRecordId: String? = null
+    ): CategoryBudgetStatus? {
+        if (!category.hasActiveLimit) return null
+        val limit = (category.limitAmount ?: 0L).coerceAtLeast(1L)
+        val cleanDate = candidateDateIso.ifBlank { AllocationEngine.todayIso() }
+        val monthIso = if (cleanDate.length >= 7) cleanDate.substring(0, 7) else AllocationEngine.currentMonthIso()
+
+        val existingSpent = when (category.limitPeriod) {
+            CategoryLimitPeriod.DAILY -> records
+                .filter { it.id != editingRecordId && it.kategoriId == category.id && it.tanggal == cleanDate }
+                .sumOf { it.nominal }
+            CategoryLimitPeriod.MONTHLY -> records
+                .filter { it.id != editingRecordId && it.kategoriId == category.id && it.tanggal.startsWith(monthIso) }
+                .sumOf { it.nominal }
+            CategoryLimitPeriod.NONE -> 0L
+        }
+        val refLabel = when (category.limitPeriod) {
+            CategoryLimitPeriod.DAILY -> AllocationEngine.formatFriendlyDate(cleanDate)
+            CategoryLimitPeriod.MONTHLY -> AllocationEngine.formatIndonesianMonth(monthIso)
+            CategoryLimitPeriod.NONE -> ""
+        }
+        val projectedSpent = existingSpent + candidateAmount.coerceAtLeast(0L)
+        return buildBudgetStatus(
+            category = category,
+            limitAmount = limit,
+            period = category.limitPeriod,
+            referenceLabel = refLabel,
+            spentAmount = projectedSpent
+        )
+    }
+
+    private fun buildBudgetStatus(
+        category: ExpenseCategory,
+        limitAmount: Long,
+        period: CategoryLimitPeriod,
+        referenceLabel: String,
+        spentAmount: Long
+    ): CategoryBudgetStatus {
+        val percent = (spentAmount.toDouble() / limitAmount.toDouble()) * 100.0
+        val tone = when {
+            percent >= 100.0 -> CategoryLimitAlertTone.EXCEEDED
+            percent >= 80.0 -> CategoryLimitAlertTone.WARNING
+            else -> CategoryLimitAlertTone.SAFE
+        }
+        return CategoryBudgetStatus(
+            category = category,
+            limitAmount = limitAmount,
+            period = period,
+            referenceLabel = referenceLabel,
+            spentAmount = spentAmount,
+            remainingAmount = limitAmount - spentAmount,
+            progressPercent = percent,
+            tone = tone
+        )
+    }
+
+    private fun statusPriority(tone: CategoryLimitAlertTone): Int = when (tone) {
+        CategoryLimitAlertTone.EXCEEDED -> 3
+        CategoryLimitAlertTone.WARNING -> 2
+        CategoryLimitAlertTone.SAFE -> 1
     }
 
     /**
@@ -279,6 +548,10 @@ object DailyExpenseEngine {
             obj.put("nama", cat.nama)
             obj.put("bawaan", cat.bawaan)
             obj.put("isSystemPos", cat.isSystemPos)
+            if (cat.hasActiveLimit && cat.limitAmount != null) {
+                obj.put("limitAmount", cat.limitAmount)
+                obj.put("limitPeriod", cat.limitPeriod.key)
+            }
             arr.put(obj)
         }
         return arr
@@ -295,12 +568,27 @@ object DailyExpenseEngine {
             val nama = obj.optString("nama", obj.optString("name", "")).trim()
             if (id.isNotEmpty() && nama.isNotEmpty()) {
                 val isSys = obj.optBoolean("isSystemPos", id == CAT_PEMBAYARAN_POS_ID)
+                val parsedPeriod = if (isSys) {
+                    CategoryLimitPeriod.NONE
+                } else {
+                    CategoryLimitPeriod.fromKey(obj.optString("limitPeriod", CategoryLimitPeriod.NONE.key))
+                }
+                val rawLimit = if (obj.has("limitAmount") && !obj.isNull("limitAmount")) {
+                    obj.optLong("limitAmount", 0L).takeIf { it > 0L }
+                } else {
+                    null
+                }
+                val finalPeriod = if (rawLimit == null) CategoryLimitPeriod.NONE else parsedPeriod
+                val finalLimit = if (finalPeriod == CategoryLimitPeriod.NONE) null else rawLimit
+
                 parsed.add(
                     ExpenseCategory(
                         id = id,
                         nama = nama,
                         bawaan = obj.optBoolean("bawaan", false) || isSys,
-                        isSystemPos = isSys
+                        isSystemPos = isSys,
+                        limitAmount = finalLimit,
+                        limitPeriod = finalPeriod
                     )
                 )
             }
@@ -340,11 +628,18 @@ object DailyExpenseEngine {
         val parsed = mutableListOf<DailyExpenseRecord>()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
-            val nominal = obj.optLong("nominal", obj.optLong("amount", 0L)).coerceAtLeast(0L)
+            val nominal = obj.optLong("nominal", obj.optLong("amount", 0L))
+            if (nominal <= 0L) continue
             val nama = obj.optString("nama", obj.optString("name", "Pengeluaran")).trim()
                 .ifEmpty { "Pengeluaran" }
-            val tanggal = obj.optString("tanggal", obj.optString("date", AllocationEngine.todayIso()))
-                .ifBlank { AllocationEngine.todayIso() }
+            val rawTanggal = obj.optString("tanggal", obj.optString("date", "")).trim()
+            val tanggal = if (Regex("""\d{4}-\d{2}-\d{2}""").matches(rawTanggal) &&
+                ReminderEngine.parseDueDateTimeMillis(rawTanggal, "00:00") != null
+            ) {
+                rawTanggal
+            } else {
+                AllocationEngine.todayIso()
+            }
             val jenisRaw = obj.optString("jenis", obj.optString("type", DailyExpenseType.PRIBADI.key))
             val jenis = DailyExpenseType.fromKey(jenisRaw)
             val rawKatId = obj.optString("kategori_id", obj.optString("kategoriId", "")).trim()
@@ -364,7 +659,7 @@ object DailyExpenseEngine {
                 DailyExpenseRecord(
                     id = obj.optString("id", "dexp-${now - i}").ifBlank { "dexp-${now - i}" },
                     tanggal = tanggal,
-                    waktuDicatat = obj.optLong("waktu_dicatat", obj.optLong("createdAtMillis", now - i)),
+                    waktuDicatat = obj.optLong("waktu_dicatat", obj.optLong("createdAtMillis", now - i)).coerceAtLeast(0L),
                     nama = nama,
                     nominal = nominal,
                     kategoriId = kategoriId,

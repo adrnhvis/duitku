@@ -121,9 +121,43 @@ enum class ReminderGroup(val label: String) {
     SELESAI("Selesai")
 }
 
+enum class DebtGroup(val label: String) {
+    TERLAMBAT("Terlambat"),
+    MENDATANG("Mendatang"),
+    LUNAS("Lunas")
+}
+
 data class FiredReminderAlert(
     val triggerKey: String,
     val reminder: ReminderItem,
     val offset: ReminderOffset,
     val triggerMillis: Long
 )
+
+/**
+ * Mode pencatatan arus kas saat menyimpan pembayaran Hutang Saya atau Piutang.
+ */
+enum class DebtPaymentCashMode {
+    /** Hanya mencatat riwayat cicilan pada hutang/piutang tanpa mengubah saldo pos. */
+    RECORD_ONLY,
+    /** Hutang Saya: memotong saldo pos/Penyangga/Jajan dan mencatat pengeluaran otomatis. */
+    DEDUCT_POS,
+    /** Piutang: mencatat penerimaan sebagai pendapatan tanggal bayar dan membaginya ke pos. */
+    ALLOCATE_INCOME,
+    /** Piutang: menambahkan saldo langsung ke pos/Penyangga/Jajan tanpa lewat pembagian harian. */
+    DEPOSIT_POS
+}
+
+data class DebtPaymentCashOption(
+    val mode: DebtPaymentCashMode = DebtPaymentCashMode.RECORD_ONLY,
+    val targetPosId: String? = null
+)
+
+data class InstallmentPaymentOutcome(
+    val updatedReminder: ReminderItem,
+    val nextRecurringReminder: ReminderItem?,
+    val cashMode: DebtPaymentCashMode = DebtPaymentCashMode.RECORD_ONLY,
+    val targetPosName: String? = null,
+    val allocationResult: AllocationResult? = null
+)
+

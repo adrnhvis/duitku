@@ -2,10 +2,13 @@ package com.example
 
 import com.example.domain.AllocationEngine
 import com.example.domain.DailyExpenseEngine
+import com.example.domain.model.CategoryLimitAlertTone
+import com.example.domain.model.CategoryLimitPeriod
 import com.example.domain.model.DailyExpenseRecord
 import com.example.domain.model.DailyExpenseType
 import com.example.domain.model.DailyHistoryEntry
 import com.example.domain.model.ExpenseCategory
+import com.example.domain.model.ExpenseEntry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -117,5 +120,320 @@ class DailyExpenseEngineTest {
         val grouped = DailyExpenseEngine.groupByDayDescending(recs)
         assertEquals(1, grouped.size)
         assertEquals(3_000L, grouped[0].totalHari)
+    }
+
+    @Test
+    fun `month source breakdown and source filter separate manual and pos expenses`() {
+        val snapshot = AllocationEngine.createDefaultSnapshot()
+        val records = listOf(
+            DailyExpenseRecord("1", "2026-12-01", 100L, "Kopi", 15_000L, DailyExpenseEngine.CAT_MINUM_ID, DailyExpenseType.PRIBADI),
+            DailyExpenseRecord("2", "2026-12-02", 200L, "Plastik", 10_000L, DailyExpenseEngine.CAT_LAINNYA_ID, DailyExpenseType.JUALAN),
+            DailyExpenseRecord("3", "2026-12-02", 300L, "Bayar: Angsuran rumah", 50_000L, DailyExpenseEngine.CAT_PEMBAYARAN_POS_ID, DailyExpenseType.POS, sumberPosId = "pos-1"),
+            DailyExpenseRecord("4", "2026-12-03", 400L, "Bayar: Dana Penyangga", 20_000L, DailyExpenseEngine.CAT_PEMBAYARAN_POS_ID, DailyExpenseType.POS, sumberPosId = AllocationEngine.BUFFER_POS_ID)
+        )
+
+        val breakdown = DailyExpenseEngine.buildMonthSourceBreakdown(records, snapshot.positions, "2026-12")
+        assertEquals(3, breakdown.size)
+        assertEquals("Angsuran rumah", breakdown[0].sourceName)
+        assertEquals(50_000L, breakdown[0].totalAmount)
+        assertEquals("Catatan Manual", breakdown[1].sourceName)
+        assertEquals(25_000L, breakdown[1].totalAmount)
+        assertEquals("Dana Penyangga", breakdown[2].sourceName)
+        assertEquals(20_000L, breakdown[2].totalAmount)
+
+        val manualOnly = DailyExpenseEngine.filterExpenses(
+            records = records,
+            monthIso = "2026-12",
+            sumberFilterId = DailyExpenseEngine.SOURCE_MANUAL_ID
+        )
+        assertEquals(2, manualOnly.size)
+
+        val posOnly = DailyExpenseEngine.filterExpenses(
+            records = records,
+            monthIso = "2026-12",
+            sumberFilterId = "pos-1"
+        )
+        assertEquals(1, posOnly.size)
+        assertEquals("Bayar: Angsuran rumah", posOnly[0].nama)
+    }
+
+    @Test
+    fun `manual categories sort alphabetically and exclude system category`() {
+        val cats = DailyExpenseEngine.defaultCategories() +
+            ExpenseCategory("cat_z", "Zakat", bawaan = false, isSystemPos = false) +
+            ExpenseCategory("cat_a", "Air Galon", bawaan = false, isSystemPos = false)
+
+        val sortedManual = DailyExpenseEngine.manualCategories(cats)
+            .sortedBy { it.nama.trim().lowercase(java.util.Locale.forLanguageTag("id-ID")) }
+        val systemOnly = cats.filter { it.isSystemPos || it.id == DailyExpenseEngine.CAT_PEMBAYARAN_POS_ID }
+
+        assertEquals(
+            listOf("Air Galon", "Kebutuhan Rumah", "Kesehatan", "Lainnya", "Makan", "Minum", "Transport", "Zakat"),
+            sortedManual.map { it.nama }
+        )
+        assertEquals(listOf("Pembayaran Pos"), systemOnly.map { it.nama })
+    }
+
+    @Test
+    fun `net cashflow summary combines income, jualan modal, pribadi, and pos usage without double counting`() {
+        val snapshot = AllocationEngine.createDefaultSnapshot()
+        val alloc = AllocationEngine.allocateIncome(200_000L, snapshot.totalTarget, snapshot.bufferRatio, snapshot.positions)
+        val history = listOf(
+            DailyHistoryEntry("h1", "2026-12-01", 200_000L, alloc, 100L),
+            DailyHistoryEntry("h2", "2026-12-02", 100_000L, alloc, 200L),
+            DailyHistoryEntry("h_old", "2026-11-20", 500_000L, alloc, 50L)
+        )
+        val dailyExpenses = listOf(
+            DailyExpenseRecord("d1", "2026-12-01", 100L, "Belanja Stok", 80_000L, DailyExpenseEngine.CAT_LAINNYA_ID, DailyExpenseType.JUALAN),
+            DailyExpenseRecord("d2", "2026-12-02", 200L, "Bensin", 20_000L, DailyExpenseEngine.CAT_TRANSPORT_ID, DailyExpenseType.JUALAN),
+            DailyExpenseRecord("d3", "2026-12-02", 300L, "Makan Siang", 30_000L, DailyExpenseEngine.CAT_MAKAN_ID, DailyExpenseType.PRIBADI),
+            // Catatan POS otomatis di dailyExpenses tidak boleh dihitung ganda dengan posExpenses
+            DailyExpenseRecord("d4", "2026-12-02", 400L, "Bayar: Angsuran", 50_000L, DailyExpenseEngine.CAT_PEMBAYARAN_POS_ID, DailyExpenseType.POS, sumberPosId = "pos-1", linkedPosExpenseId = "exp-1"),
+            DailyExpenseRecord("d_old", "2026-11-20", 50L, "Lama", 99_000L, DailyExpenseEngine.CAT_MAKAN_ID, DailyExpenseType.PRIBADI)
+        )
+        val posExpenses = listOf(
+            ExpenseEntry("exp-1", "pos-1", "Angsuran rumah", 1, "2026-12-02", 50_000L, "", 400L),
+            ExpenseEntry("exp_old", "pos-1", "Angsuran rumah", 1, "2026-11-20", 40_000L, "", 50L)
+        )
+
+        assertEquals(80_000L, DailyExpenseEngine.dateJualanExpenseTotal(dailyExpenses, "2026-12-01"))
+        assertEquals(20_000L, DailyExpenseEngine.dateJualanExpenseTotal(dailyExpenses, "2026-12-02"))
+
+        val monthNet = DailyExpenseEngine.buildMonthNetCashflowSummary(
+            history = history,
+            dailyExpenses = dailyExpenses,
+            posExpenses = posExpenses,
+            monthIso = "2026-12"
+        )
+
+        assertEquals(300_000L, monthNet.totalIncome)
+        assertEquals(100_000L, monthNet.jualanTotal)
+        assertEquals(30_000L, monthNet.pribadiTotal)
+        assertEquals(50_000L, monthNet.posUsageTotal)
+        assertEquals(200_000L, monthNet.netBusinessProfit)
+        assertEquals(180_000L, monthNet.totalOutflow)
+        assertEquals(120_000L, monthNet.netCashflow)
+        assertEquals(66.6666, monthNet.businessMarginPercent ?: 0.0, 0.01)
+        assertEquals(40.0, monthNet.netCashflowPercent ?: 0.0, 0.01)
+
+        val deficitNet = DailyExpenseEngine.buildNetCashflowSummary(
+            history = emptyList(),
+            dailyExpenses = dailyExpenses,
+            posExpenses = posExpenses,
+            startIso = "2026-12-02",
+            endIso = "2026-12-02"
+        )
+        assertEquals(0L, deficitNet.totalIncome)
+        assertEquals(-20_000L, deficitNet.netBusinessProfit)
+        assertEquals(100_000L, deficitNet.totalOutflow)
+        assertEquals(-100_000L, deficitNet.netCashflow)
+        assertNull(deficitNet.businessMarginPercent)
+    }
+
+    @Test
+    fun `evaluateCategoryLimits distinguishes daily and monthly limits and sorts by alert severity`() {
+        val makan = ExpenseCategory(
+            id = DailyExpenseEngine.CAT_MAKAN_ID,
+            nama = "Makan",
+            bawaan = true,
+            limitAmount = 50_000L,
+            limitPeriod = CategoryLimitPeriod.DAILY
+        )
+        val minum = ExpenseCategory(
+            id = DailyExpenseEngine.CAT_MINUM_ID,
+            nama = "Minum",
+            bawaan = true,
+            limitAmount = 100_000L,
+            limitPeriod = CategoryLimitPeriod.MONTHLY
+        )
+        val transport = ExpenseCategory(
+            id = DailyExpenseEngine.CAT_TRANSPORT_ID,
+            nama = "Transport",
+            bawaan = true,
+            limitAmount = 200_000L,
+            limitPeriod = CategoryLimitPeriod.MONTHLY
+        )
+        val sysPos = ExpenseCategory(
+            id = DailyExpenseEngine.CAT_PEMBAYARAN_POS_ID,
+            nama = "Pembayaran Pos",
+            bawaan = true,
+            isSystemPos = true,
+            limitAmount = 10_000L,
+            limitPeriod = CategoryLimitPeriod.DAILY
+        )
+        val categories = listOf(transport, minum, makan, sysPos)
+
+        val records = listOf(
+            // Makan hari ini: 60.000 / 50.000 = 120% (EXCEEDED), kemarin tidak ikut dihitung
+            DailyExpenseRecord("1", "2026-12-03", 100L, "Nasi Padang", 35_000L, DailyExpenseEngine.CAT_MAKAN_ID, DailyExpenseType.PRIBADI),
+            DailyExpenseRecord("2", "2026-12-03", 200L, "Bakso", 25_000L, DailyExpenseEngine.CAT_MAKAN_ID, DailyExpenseType.PRIBADI),
+            DailyExpenseRecord("3", "2026-12-02", 50L, "Kemarin", 40_000L, DailyExpenseEngine.CAT_MAKAN_ID, DailyExpenseType.PRIBADI),
+            // Minum bulan 2026-12: 85.000 / 100.000 = 85% (WARNING)
+            DailyExpenseRecord("4", "2026-12-01", 300L, "Kopi", 45_000L, DailyExpenseEngine.CAT_MINUM_ID, DailyExpenseType.PRIBADI),
+            DailyExpenseRecord("5", "2026-12-03", 400L, "Jus", 40_000L, DailyExpenseEngine.CAT_MINUM_ID, DailyExpenseType.PRIBADI),
+            // Transport bulan 2026-12: 50.000 / 200.000 = 25% (SAFE)
+            DailyExpenseRecord("6", "2026-12-02", 500L, "Bensin", 50_000L, DailyExpenseEngine.CAT_TRANSPORT_ID, DailyExpenseType.PRIBADI),
+            // Bulan sebelumnya diabaikan
+            DailyExpenseRecord("7", "2026-11-28", 10L, "Bensin Nov", 190_000L, DailyExpenseEngine.CAT_TRANSPORT_ID, DailyExpenseType.PRIBADI)
+        )
+
+        val statuses = DailyExpenseEngine.evaluateCategoryLimits(
+            categories = categories,
+            records = records,
+            referenceMonthIso = "2026-12",
+            todayIso = "2026-12-03"
+        )
+
+        assertEquals(3, statuses.size)
+        assertEquals(DailyExpenseEngine.CAT_MAKAN_ID, statuses[0].category.id)
+        assertEquals(CategoryLimitAlertTone.EXCEEDED, statuses[0].tone)
+        assertEquals(60_000L, statuses[0].spentAmount)
+        assertEquals(-10_000L, statuses[0].remainingAmount)
+
+        assertEquals(DailyExpenseEngine.CAT_MINUM_ID, statuses[1].category.id)
+        assertEquals(CategoryLimitAlertTone.WARNING, statuses[1].tone)
+        assertEquals(85_000L, statuses[1].spentAmount)
+        assertEquals(15_000L, statuses[1].remainingAmount)
+
+        assertEquals(DailyExpenseEngine.CAT_TRANSPORT_ID, statuses[2].category.id)
+        assertEquals(CategoryLimitAlertTone.SAFE, statuses[2].tone)
+        assertEquals(50_000L, statuses[2].spentAmount)
+        assertEquals(150_000L, statuses[2].remainingAmount)
+    }
+
+    @Test
+    fun `previewCategoryLimitStatus detects thresholds and excludes editing record from double count`() {
+        val makan = ExpenseCategory(
+            id = DailyExpenseEngine.CAT_MAKAN_ID,
+            nama = "Makan",
+            bawaan = true,
+            limitAmount = 50_000L,
+            limitPeriod = CategoryLimitPeriod.DAILY
+        )
+        val noLimit = ExpenseCategory(
+            id = DailyExpenseEngine.CAT_LAINNYA_ID,
+            nama = "Lainnya",
+            bawaan = true
+        )
+        val records = listOf(
+            DailyExpenseRecord("rec-1", "2026-12-03", 100L, "Sarapan", 25_000L, DailyExpenseEngine.CAT_MAKAN_ID, DailyExpenseType.PRIBADI),
+            DailyExpenseRecord("rec-2", "2026-12-03", 200L, "Siang", 15_000L, DailyExpenseEngine.CAT_MAKAN_ID, DailyExpenseType.PRIBADI)
+        )
+
+        assertNull(DailyExpenseEngine.previewCategoryLimitStatus(noLimit, records, 10_000L, "2026-12-03"))
+
+        // 25k + 15k + 5k = 45k / 50k -> 90% WARNING
+        val warningPreview = DailyExpenseEngine.previewCategoryLimitStatus(
+            category = makan,
+            records = records,
+            candidateAmount = 5_000L,
+            candidateDateIso = "2026-12-03"
+        )!!
+        assertEquals(45_000L, warningPreview.spentAmount)
+        assertEquals(CategoryLimitAlertTone.WARNING, warningPreview.tone)
+
+        // Mengubah rec-1 (25k) menjadi 10k -> 15k (rec-2) + 10k = 25k / 50k -> 50% SAFE
+        val editPreview = DailyExpenseEngine.previewCategoryLimitStatus(
+            category = makan,
+            records = records,
+            candidateAmount = 10_000L,
+            candidateDateIso = "2026-12-03",
+            editingRecordId = "rec-1"
+        )!!
+        assertEquals(25_000L, editPreview.spentAmount)
+        assertEquals(CategoryLimitAlertTone.SAFE, editPreview.tone)
+
+        // Tambah 20k pada state baru -> 25k + 15k + 20k = 60k / 50k -> EXCEEDED
+        val exceededPreview = DailyExpenseEngine.previewCategoryLimitStatus(
+            category = makan,
+            records = records,
+            candidateAmount = 20_000L,
+            candidateDateIso = "2026-12-03"
+        )!!
+        assertEquals(60_000L, exceededPreview.spentAmount)
+        assertEquals(CategoryLimitAlertTone.EXCEEDED, exceededPreview.tone)
+    }
+
+    @Test
+    fun `category limit flags and monthly limit preview guard invalid inputs and edits`() {
+        assertEquals(CategoryLimitPeriod.NONE, CategoryLimitPeriod.fromKey("unknown"))
+        assertEquals(CategoryLimitPeriod.DAILY, CategoryLimitPeriod.fromKey("DAILY"))
+        assertEquals(CategoryLimitPeriod.MONTHLY, CategoryLimitPeriod.fromKey("monthly"))
+
+        val zeroLimitCat = ExpenseCategory(
+            id = DailyExpenseEngine.CAT_MAKAN_ID,
+            nama = "Makan",
+            bawaan = true,
+            limitAmount = 0L,
+            limitPeriod = CategoryLimitPeriod.DAILY
+        )
+        assertFalse(zeroLimitCat.hasActiveLimit)
+
+        val sysPosWithLimit = ExpenseCategory(
+            id = DailyExpenseEngine.CAT_PEMBAYARAN_POS_ID,
+            nama = "Pembayaran Pos",
+            bawaan = true,
+            isSystemPos = true,
+            limitAmount = 50_000L,
+            limitPeriod = CategoryLimitPeriod.MONTHLY
+        )
+        assertFalse(sysPosWithLimit.hasActiveLimit)
+        assertNull(
+            DailyExpenseEngine.previewCategoryLimitStatus(
+                category = sysPosWithLimit,
+                records = emptyList(),
+                candidateAmount = 25_000L,
+                candidateDateIso = "2026-12-03"
+            )
+        )
+
+        val transport = ExpenseCategory(
+            id = DailyExpenseEngine.CAT_TRANSPORT_ID,
+            nama = "Transport",
+            bawaan = true,
+            limitAmount = 200_000L,
+            limitPeriod = CategoryLimitPeriod.MONTHLY
+        )
+        val records = listOf(
+            DailyExpenseRecord("t1", "2026-12-01", 100L, "Bensin", 120_000L, DailyExpenseEngine.CAT_TRANSPORT_ID, DailyExpenseType.JUALAN),
+            DailyExpenseRecord("t2", "2026-12-02", 200L, "Ojek", 40_000L, DailyExpenseEngine.CAT_TRANSPORT_ID, DailyExpenseType.PRIBADI),
+            DailyExpenseRecord("t_nov", "2026-11-30", 50L, "Bensin Nov", 180_000L, DailyExpenseEngine.CAT_TRANSPORT_ID, DailyExpenseType.PRIBADI)
+        )
+
+        // 120k + 40k + 30k = 190k / 200k -> 95% WARNING (catatan Nov diabaikan)
+        val preview = DailyExpenseEngine.previewCategoryLimitStatus(
+            category = transport,
+            records = records,
+            candidateAmount = 30_000L,
+            candidateDateIso = "2026-12-03"
+        )!!
+        assertEquals(190_000L, preview.spentAmount)
+        assertEquals(10_000L, preview.remainingAmount)
+        assertEquals(CategoryLimitAlertTone.WARNING, preview.tone)
+
+        // Edit t1 (120k -> 20k): 40k + 20k = 60k / 200k -> SAFE
+        val editPreview = DailyExpenseEngine.previewCategoryLimitStatus(
+            category = transport,
+            records = records,
+            candidateAmount = 20_000L,
+            candidateDateIso = "2026-12-03",
+            editingRecordId = "t1"
+        )!!
+        assertEquals(60_000L, editPreview.spentAmount)
+        assertEquals(CategoryLimitAlertTone.SAFE, editPreview.tone)
+    }
+
+    @Test
+    fun `dailyExpensesFromJsonArray handles null array safely and category validation rejects duplicates`() {
+        val parsed = DailyExpenseEngine.dailyExpensesFromJsonArray(
+            arr = null,
+            validCategoryIds = setOf(DailyExpenseEngine.CAT_MAKAN_ID, DailyExpenseEngine.CAT_LAINNYA_ID)
+        )
+        assertTrue(parsed.isEmpty())
+
+        val defaults = DailyExpenseEngine.defaultCategories()
+        assertTrue(DailyExpenseEngine.validateCategoryName("  ", defaults) != null)
+        assertTrue(DailyExpenseEngine.validateCategoryName("makan", defaults) != null)
+        assertNull(DailyExpenseEngine.validateCategoryName("Parkir", defaults))
     }
 }

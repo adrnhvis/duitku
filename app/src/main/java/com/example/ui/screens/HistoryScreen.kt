@@ -22,9 +22,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -109,9 +109,12 @@ fun HistoryScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        onDeleteEntry(entry.id)
-                        deletingEntry = null
+                        if (!uiState.isProcessingTransaction) {
+                            onDeleteEntry(entry.id)
+                            deletingEntry = null
+                        }
                     },
+                    enabled = !uiState.isProcessingTransaction,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = sem.danger,
                         contentColor = Color.White
@@ -132,7 +135,7 @@ fun HistoryScreen(
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = extraBottom),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         if (dateRangePicker != null) {
             item(key = "history_date_range_picker") {
@@ -164,7 +167,7 @@ fun HistoryScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.ReceiptLong,
+                            imageVector = Icons.AutoMirrored.Rounded.ReceiptLong,
                             contentDescription = "Riwayat kosong",
                             tint = sem.mutedText,
                             modifier = Modifier.size(44.dp)
@@ -211,58 +214,70 @@ fun HistoryScreen(
                 items = dayGroups,
                 key = { it.dateIso }
             ) { group ->
-                SectionCard(modifier = Modifier.testTag("history_day_card_${group.dateIso}")) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
+                SectionCard(
+                    contentPadding = PaddingValues(0.dp),
+                    modifier = Modifier.testTag("history_day_card_${group.dateIso}")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = AllocationEngine.formatFriendlyDate(group.dateIso),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "${group.entries.size} catatan",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = sem.mutedText
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(horizontalAlignment = Alignment.End) {
+                                MoneyText(
+                                    text = AllocationEngine.formatRupiah(group.totalIncome),
+                                    fontSize = 20.sp
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                StatusPillBadge(
+                                    text = if (group.isEnough) "Cukup" else "Kurang",
+                                    isSuccess = group.isEnough
+                                )
+                            }
+                        }
+
+                        if (!group.isEnough && group.totalShortage > 0L) {
+                            Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = AllocationEngine.formatFriendlyDate(group.dateIso),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "${group.entries.size} catatan",
+                                text = "Kurang ${AllocationEngine.formatRupiah(group.totalShortage)} dari target ${AllocationEngine.formatRupiah(group.totalTarget)}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = sem.mutedText
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column(horizontalAlignment = Alignment.End) {
-                            MoneyText(
-                                text = AllocationEngine.formatRupiah(group.totalIncome),
-                                fontSize = 20.sp
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            StatusPillBadge(
-                                text = if (group.isEnough) "Cukup" else "Kurang",
-                                isSuccess = group.isEnough
+                                color = sem.danger,
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
 
-                    if (!group.isEnough && group.totalShortage > 0L) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Kurang ${AllocationEngine.formatRupiah(group.totalShortage)} dari target ${AllocationEngine.formatRupiah(group.totalTarget)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = sem.danger,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = sem.cardBorder.copy(alpha = 0.65f)
+                    )
 
-                    Spacer(modifier = Modifier.height(12.dp))
-                    HorizontalDivider(color = sem.cardBorder)
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         group.entries.forEachIndexed { idx, item ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
                                     .testTag("history_card_${item.id}"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -306,7 +321,11 @@ fun HistoryScreen(
                                 }
                             }
                             if (idx < group.entries.lastIndex) {
-                                HorizontalDivider(color = sem.cardBorder.copy(alpha = 0.6f))
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    thickness = 0.5.dp,
+                                    color = sem.cardBorder.copy(alpha = 0.5f)
+                                )
                             }
                         }
                     }
@@ -389,15 +408,19 @@ private fun EditHistoryDialog(
             }
         },
         confirmButton = {
+            var isSaving by remember(entry.id) { mutableStateOf(false) }
             Button(
                 onClick = {
+                    if (isSaving) return@Button
                     val amount = incomeStr.toLongOrNull()
                     if (amount == null || amount < 0L) {
                         errorMsg = "Nominal pendapatan tidak valid."
                     } else {
+                        isSaving = true
                         onSave(dateIso, amount)
                     }
                 },
+                enabled = !isSaving,
                 modifier = Modifier.testTag("save_edited_history_button")
             ) {
                 Text("Simpan Perubahan")

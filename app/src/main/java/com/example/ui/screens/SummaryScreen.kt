@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -16,20 +18,22 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.PieChart
-import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,15 +63,22 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.AllocationEngine
+import com.example.domain.DailyExpenseEngine
+import com.example.domain.ReportAnalyticsAndSearchEngine
 import com.example.domain.model.CategoryCashflowItem
 import com.example.domain.model.DailyIncomeGroup
 import com.example.domain.model.ExpenseEntry
 import com.example.domain.model.ReportPeriodMode
+import com.example.ui.components.AiFinancialAdviceCard
+import com.example.ui.components.AnimatedMoneyStatTile
+import com.example.ui.components.BusinessProfitAndCashflowCard
+import com.example.ui.components.CompactExportActionRow
 import com.example.ui.components.ExpenseBarChartCard
 import com.example.ui.components.LegendDot
 import com.example.ui.components.LocalFloatingNavBottomPadding
@@ -78,24 +89,31 @@ import com.example.ui.components.StatTile
 import com.example.ui.theme.LocalSemanticColors
 import com.example.ui.viewmodel.AturDuitUiState
 import java.util.Locale
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToLong
 
 private val donutPalette = listOf(
-    Color(0xFF0F766E),
+    Color(0xFF1E293B),
     Color(0xFF2563EB),
+    Color(0xFF15803D),
     Color(0xFFD97706),
+    Color(0xFF4F46E5),
+    Color(0xFF0284C7),
     Color(0xFFDC2626),
-    Color(0xFF7C3AED),
-    Color(0xFF0891B2),
-    Color(0xFF16A34A),
-    Color(0xFFDB2777)
+    Color(0xFF7C3AED)
 )
 
 @Composable
 fun SummaryScreen(
     uiState: AturDuitUiState,
     onDeleteExpense: (String) -> Unit,
+    onExportPdf: () -> Unit = {},
+    onExportText: () -> Unit = {},
+    onShareText: () -> Unit = {},
+    onRequestAiAdvice: () -> Unit = {},
+    onOpenAiSettings: () -> Unit = {},
+    onOpenDailyCashClose: () -> Unit = {},
     dateRangePicker: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -117,6 +135,38 @@ fun SummaryScreen(
             periodKey = periodKey
         )
     }
+    val netCashflow = remember(
+        uiState.snapshot.history,
+        uiState.dailyExpenses,
+        uiState.snapshot.expenses,
+        activeRange.startIso,
+        activeRange.endIso
+    ) {
+        DailyExpenseEngine.buildNetCashflowSummary(
+            history = uiState.snapshot.history,
+            dailyExpenses = uiState.dailyExpenses,
+            posExpenses = uiState.snapshot.expenses,
+            startIso = activeRange.startIso,
+            endIso = activeRange.endIso
+        )
+    }
+    val salesAnalytics = remember(
+        uiState.snapshot,
+        uiState.dailyExpenses,
+        uiState.expenseCategories,
+        uiState.dailyCashCloses,
+        activeRange
+    ) {
+        ReportAnalyticsAndSearchEngine.buildSalesProfitAnalytics(
+            snapshot = uiState.snapshot,
+            dailyExpenses = uiState.dailyExpenses,
+            categories = uiState.expenseCategories,
+            cashCloses = uiState.dailyCashCloses,
+            startIso = activeRange.startIso,
+            endIso = activeRange.endIso,
+            periodLabel = activeRange.displayLabel
+        )
+    }
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
@@ -124,7 +174,6 @@ fun SummaryScreen(
 
     val totalIncome = report.totalIncome
     val totalExpense = report.totalExpense
-    val netBalance = report.netBalance
     val avgIncome = if (groupedDays.isNotEmpty()) {
         (totalIncome.toDouble() / groupedDays.size).roundToLong()
     } else {
@@ -132,7 +181,11 @@ fun SummaryScreen(
     }
     val enoughDays = groupedDays.count { it.isEnough }
     val shortDays = groupedDays.size - enoughDays
-    val totalShortfall = uiState.totalShortfall
+    val todayIso = AllocationEngine.todayIso()
+    val hasCashCloseToday = remember(uiState.dailyCashCloses, todayIso) {
+        uiState.dailyCashCloses.any { it.dateIso == todayIso }
+    }
+    val totalTrackedExpensesCount = uiState.snapshot.expenses.size + uiState.dailyExpenses.size
 
     var selectedCategoryId by remember(periodKey, report.categories) {
         mutableStateOf(
@@ -140,6 +193,7 @@ fun SummaryScreen(
                 ?: report.categories.firstOrNull()?.posId
         )
     }
+    var posHistoryExpanded by remember(periodKey) { mutableStateOf(false) }
     var pendingDeleteExpense by remember { mutableStateOf<ExpenseEntry?>(null) }
 
     pendingDeleteExpense?.let { expense ->
@@ -154,9 +208,12 @@ fun SummaryScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        onDeleteExpense(expense.id)
-                        pendingDeleteExpense = null
+                        if (!uiState.isProcessingTransaction) {
+                            onDeleteExpense(expense.id)
+                            pendingDeleteExpense = null
+                        }
                     },
+                    enabled = !uiState.isProcessingTransaction,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = sem.danger,
                         contentColor = Color.White
@@ -176,7 +233,7 @@ fun SummaryScreen(
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = extraBottom),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         if (dateRangePicker != null) {
             item(key = "summary_date_range_picker") {
@@ -184,13 +241,32 @@ fun SummaryScreen(
             }
         }
 
-        // 1. KPI Ringkasan sesuai periode terpilih
+        // Baris aksi cepat ringkas: Ekspor PDF / TXT, Bagikan, & Tutup Kas
+        item(key = "summary_compact_export_row") {
+            CompactExportActionRow(
+                onExportPdf = onExportPdf,
+                onExportText = onExportText,
+                onShareText = onShareText,
+                onOpenCashClose = onOpenDailyCashClose,
+                hasCashCloseToday = hasCashCloseToday
+            )
+        }
+
+        // 1. Kartu Terpadu Arus Kas Bersih & Laba Usaha (dengan rincian lipat Top Item & Harian)
+        item(key = "summary_business_profit_cashflow_card") {
+            BusinessProfitAndCashflowCard(
+                summary = netCashflow,
+                analytics = salesAnalytics
+            )
+        }
+
+        // 2. Ringkasan Target Harian (4 ubin ringkas bebas duplikasi)
         item(key = "summary_kpi_card") {
             SectionCard {
                 val summaryTitle = when (activeRange.mode) {
-                    ReportPeriodMode.WEEK -> "Ringkasan Mingguan"
-                    ReportPeriodMode.MONTH -> "Ringkasan Bulanan"
-                    ReportPeriodMode.ALL -> "Ringkasan Semua Waktu"
+                    ReportPeriodMode.WEEK -> "Ringkasan Target Mingguan"
+                    ReportPeriodMode.MONTH -> "Ringkasan Target Bulanan"
+                    ReportPeriodMode.ALL -> "Ringkasan Target Semua Waktu"
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -218,15 +294,15 @@ fun SummaryScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    StatTile(
+                    AnimatedMoneyStatTile(
                         label = "Total Pendapatan",
-                        value = AllocationEngine.formatRupiah(totalIncome),
+                        amount = totalIncome,
                         valueColor = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.weight(1f)
                     )
-                    StatTile(
-                        label = "Total Pengeluaran",
-                        value = AllocationEngine.formatRupiah(totalExpense),
+                    AnimatedMoneyStatTile(
+                        label = "Pemakaian Saldo Pos",
+                        amount = totalExpense,
                         valueColor = if (totalExpense > 0L) sem.danger else MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f)
                     )
@@ -238,61 +314,19 @@ fun SummaryScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    AnimatedMoneyStatTile(
+                        label = "Rata-rata Harian",
+                        amount = avgIncome,
+                        modifier = Modifier.weight(1f)
+                    )
                     StatTile(
-                        label = "Selisih / Sisa Kas",
-                        value = AllocationEngine.formatRupiah(netBalance),
+                        label = "Hari Cukup / Kurang",
+                        value = "$enoughDays cukup • $shortDays kurang",
                         valueColor = when {
-                            netBalance > 0L -> sem.success
-                            netBalance < 0L -> sem.danger
+                            shortDays > enoughDays && shortDays > 0 -> sem.danger
+                            enoughDays > 0 -> sem.success
                             else -> MaterialTheme.colorScheme.onSurface
                         },
-                        modifier = Modifier.weight(1f)
-                    )
-                    StatTile(
-                        label = "Rata-rata Harian",
-                        value = AllocationEngine.formatRupiah(avgIncome),
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // Hari Cukup dan Hari Kurang terpisah sesuai ketentuan istilah
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    StatTile(
-                        label = "Hari Cukup",
-                        value = "$enoughDays hari",
-                        valueColor = if (enoughDays > 0) sem.success else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    StatTile(
-                        label = "Hari Kurang",
-                        value = "$shortDays hari",
-                        valueColor = if (shortDays > 0) sem.danger else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    StatTile(
-                        label = "Kurang yang Belum Ditutup",
-                        value = AllocationEngine.formatRupiah(totalShortfall),
-                        valueColor = if (totalShortfall > 0L) sem.danger else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    StatTile(
-                        label = "Dana Penyangga",
-                        helperText = "cadangan untuk hari sepi",
-                        value = AllocationEngine.formatRupiah(uiState.snapshot.bufferBalance),
-                        valueColor = if (uiState.snapshot.bufferBalance > 0L) sem.success else MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -461,60 +495,97 @@ fun SummaryScreen(
             }
         }
 
-        // 6. Riwayat Pengeluaran pada Periode Terpilih
-        item {
-            SectionCard {
+        // 6. Saran Keuangan Harian (dipindahkan dari Beranda agar analisis berkumpul di Laporan)
+        item(key = "summary_ai_advice_card") {
+            AiFinancialAdviceCard(
+                adviceState = uiState.aiAdviceState,
+                expenseCount = totalTrackedExpensesCount,
+                onRequestAdvice = onRequestAiAdvice,
+                activeAiSummary = uiState.aiConfig.summaryBadgeLabel(),
+                onOpenAiSettings = onOpenAiSettings
+            )
+        }
+
+        // 7. Riwayat Pemakaian Saldo Pos (bisa dilipat agar ringkas, hapus/refund tetap tersedia)
+        item(key = "summary_pos_usage_history_card") {
+            SectionCard(modifier = Modifier.testTag("summary_pos_history_card")) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable(
+                            enabled = report.monthExpenses.isNotEmpty(),
+                            role = Role.Button,
+                            onClick = { posHistoryExpanded = !posHistoryExpanded }
+                        )
+                        .testTag("toggle_pos_usage_history_button"),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Riwayat Pengeluaran",
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = "${report.monthExpenses.size} catatan",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = sem.mutedText
-                    )
-                }
-
-                if (report.monthExpenses.isEmpty()) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ReceiptLong,
-                            contentDescription = null,
-                            tint = sem.mutedText,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Belum ada pengeluaran tercatat pada periode ini.",
+                            text = "Riwayat Pemakaian Pos",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = if (report.monthExpenses.isEmpty()) {
+                                "Belum ada pemakaian saldo pos pada periode ini"
+                            } else {
+                                "${report.monthExpenses.size} catatan • Ketuk untuk ${if (posHistoryExpanded) "tutup" else "lihat & hapus"}"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = sem.mutedText
                         )
                     }
+                    if (report.monthExpenses.isNotEmpty()) {
+                        Icon(
+                            imageVector = if (posHistoryExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (posHistoryExpanded) "Tutup riwayat pemakaian pos" else "Buka riwayat pemakaian pos",
+                            tint = sem.mutedText
+                        )
+                    }
+                }
+
+                if (report.monthExpenses.isEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ReceiptLong,
+                            contentDescription = null,
+                            tint = sem.mutedText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Catat lewat menu Pos → Catat Pemakaian.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = sem.mutedText
+                        )
+                    }
+                } else {
+                    AnimatedVisibility(visible = posHistoryExpanded) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            report.monthExpenses.forEach { expense ->
+                                ExpenseHistoryRowCard(
+                                    expense = expense,
+                                    onDeleteClick = { pendingDeleteExpense = expense }
+                                )
+                            }
+                        }
+                    }
                 }
             }
-        }
-
-        items(
-            items = report.monthExpenses,
-            key = { it.id }
-        ) { expense ->
-            ExpenseHistoryRowCard(
-                expense = expense,
-                onDeleteClick = { pendingDeleteExpense = expense }
-            )
         }
     }
 }
@@ -651,9 +722,13 @@ private fun IncomeVsExpenseByCategoryChart(
                             val groupW = groupWidthDp.toPx()
                             val gap = groupGapDp.toPx()
                             val step = groupW + gap
-                            val idx = ((offset.x - padL) / step).toInt()
-                            if (idx in categories.indices) {
-                                onSelectCategory(categories[idx].posId)
+                            val relX = offset.x - padL
+                            if (relX >= 0f) {
+                                val idx = floor(relX / step).toInt()
+                                val inGroupX = relX - idx * step
+                                if (idx in categories.indices && inGroupX <= groupW) {
+                                    onSelectCategory(categories[idx].posId)
+                                }
                             }
                         }
                     }

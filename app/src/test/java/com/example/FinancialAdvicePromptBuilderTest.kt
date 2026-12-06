@@ -2,6 +2,9 @@ package com.example
 
 import com.example.ai.FinancialAdvicePromptBuilder
 import com.example.domain.AllocationEngine
+import com.example.domain.DailyExpenseEngine
+import com.example.domain.model.DailyExpenseRecord
+import com.example.domain.model.DailyExpenseType
 import com.example.domain.model.DailyHistoryEntry
 import com.example.domain.model.ExpenseEntry
 import org.junit.Assert.assertEquals
@@ -128,5 +131,64 @@ class FinancialAdvicePromptBuilderTest {
             threw = true
         }
         assertTrue(threw)
+    }
+
+    @Test
+    fun `buildContextFromRoomSnapshot merges manual daily expenses and deduplicates linked Pos records`() {
+        val base = AllocationEngine.createDefaultSnapshot()
+        val snapshot = base.copy(
+            expenses = listOf(
+                ExpenseEntry("pos-exp-1", "pos-1", "Angsuran rumah", 1, "2026-11-29", 10_000L, "Cicilan", 3000L)
+            )
+        )
+        val dailyExpenses = listOf(
+            // Linked to pos-exp-1: must NOT be double counted
+            DailyExpenseRecord(
+                id = "d-linked",
+                tanggal = "2026-11-29",
+                waktuDicatat = 3000L,
+                nama = "Bayar: Angsuran rumah",
+                nominal = 10_000L,
+                kategoriId = DailyExpenseEngine.CAT_PEMBAYARAN_POS_ID,
+                jenis = DailyExpenseType.POS,
+                sumberPosId = "pos-1",
+                linkedPosExpenseId = "pos-exp-1"
+            ),
+            // Manual expenses: must be included
+            DailyExpenseRecord(
+                id = "d-1",
+                tanggal = "2026-11-29",
+                waktuDicatat = 4000L,
+                nama = "Nasi",
+                nominal = 12_000L,
+                kategoriId = DailyExpenseEngine.CAT_MAKAN_ID,
+                jenis = DailyExpenseType.PRIBADI
+            ),
+            DailyExpenseRecord(
+                id = "d-2",
+                tanggal = "2026-11-28",
+                waktuDicatat = 2000L,
+                nama = "Plastik",
+                nominal = 8_000L,
+                kategoriId = DailyExpenseEngine.CAT_LAINNYA_ID,
+                jenis = DailyExpenseType.JUALAN
+            )
+        )
+
+        val ctx = FinancialAdvicePromptBuilder.buildContextFromRoomSnapshot(
+            snapshot = snapshot,
+            todayIso = "2026-11-29",
+            dailyExpenses = dailyExpenses,
+            expenseCategories = DailyExpenseEngine.defaultCategories()
+        )
+
+        assertEquals(3, ctx.expenseCount30Days)
+        assertEquals(30_000L, ctx.totalExpense7Days)
+        assertEquals(30_000L, ctx.totalExpense30Days)
+        assertEquals("Makan", ctx.topCategories30Days[0].posName)
+        assertEquals(12_000L, ctx.topCategories30Days[0].totalAmount)
+        val prompt = FinancialAdvicePromptBuilder.buildPrompt(ctx)
+        assertTrue(prompt.contains("Nasi [Pribadi]"))
+        assertTrue(prompt.contains("Plastik [Jualan]"))
     }
 }

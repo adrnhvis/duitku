@@ -6,7 +6,23 @@ data class BudgetPosition(
     val percent: Double,
     val priority: Int,
     val balance: Long = 0L,
-    val shortfall: Long = 0L
+    val shortfall: Long = 0L,
+    val goalBalance: Long? = null
+)
+
+data class PositionGoalStatus(
+    val position: BudgetPosition,
+    val goalBalance: Long,
+    val currentBalance: Long,
+    val remainingAmount: Long,
+    val progressPercent: Double,
+    val isAchieved: Boolean,
+    val dailyTargetAllocation: Long,
+    val recentAverageDailyGain: Long?,
+    val estimatedDaysAtTargetRate: Int?,
+    val estimatedTargetDateIso: String?,
+    val estimatedDaysAtRecentPace: Int?,
+    val estimatedRecentDateIso: String?
 )
 
 data class PositionWithTarget(
@@ -153,5 +169,8 @@ data class FullBackupData(
     val reminders: List<ReminderItem>,
     val lastReminderCheckMillis: Long = 0L,
     val dailyExpenses: List<DailyExpenseRecord> = emptyList(),
-    val expenseCategories: List<ExpenseCategory> = emptyList()
+    val expenseCategories: List<ExpenseCategory> = emptyList(),
+    val dailyNotes: List<DailyNote> = emptyList(),
+    val recurringTemplates: List<RecurringTemplate> = emptyList(),
+    val dailyCashCloses: List<DailyCashCloseRecord> = emptyList()
 )

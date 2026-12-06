@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Opsi waktu tunggu kunci otomatis saat aplikasi tidak aktif atau di latar belakang.
@@ -137,16 +138,23 @@ class AndroidAppLockStorage(context: Context) : AppLockStorage {
     }
 }
 
+enum class LockAuthMode {
+    BIOMETRIC_FIRST,
+    PIN_FALLBACK
+}
+
 /**
  * Abstraksi biometrik perangkat (padanan platform authenticator pada Android).
  */
 interface BiometricPlatformAdapter {
     fun isBiometricSupported(): Boolean
     fun bindActivityContext(activityContext: Context?) {}
+    fun cancelAuthentication() {}
     fun authenticate(
         title: String,
         subtitle: String,
         onSuccess: () -> Unit,
+        onCancelled: () -> Unit = {},
         onUnavailableOrError: (String) -> Unit
     )
 }
@@ -161,9 +169,18 @@ class AndroidBiometricPlatformAdapter(
 ) : BiometricPlatformAdapter {
 
     private var activeActivityContext: Context? = null
+    private var activeCancellationSignal: CancellationSignal? = null
 
     override fun bindActivityContext(activityContext: Context?) {
+        if (activityContext == null) {
+            cancelAuthentication()
+        }
         activeActivityContext = activityContext
+    }
+
+    override fun cancelAuthentication() {
+        runCatching { activeCancellationSignal?.cancel() }
+        activeCancellationSignal = null
     }
 
     override fun isBiometricSupported(): Boolean {
@@ -185,6 +202,7 @@ class AndroidBiometricPlatformAdapter(
         title: String,
         subtitle: String,
         onSuccess: () -> Unit,
+        onCancelled: () -> Unit,
         onUnavailableOrError: (String) -> Unit
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || !isBiometricSupported()) {
@@ -198,13 +216,20 @@ class AndroidBiometricPlatformAdapter(
         }
 
         try {
+            cancelAuthentication()
             val executor = ContextCompat.getMainExecutor(hostContext)
             val cancellationSignal = CancellationSignal()
+            activeCancellationSignal = cancellationSignal
+            val delivered = AtomicBoolean(false)
+
             val prompt = BiometricPrompt.Builder(hostContext)
                 .setTitle(title)
                 .setSubtitle(subtitle)
                 .setNegativeButton("Gunakan PIN", executor) { _, _ ->
-                    // Pengguna memilih kembali ke input PIN
+                    if (delivered.compareAndSet(false, true)) {
+                        activeCancellationSignal = null
+                        onCancelled()
+                    }
                 }
                 .build()
 
@@ -213,24 +238,33 @@ class AndroidBiometricPlatformAdapter(
                 executor,
                 object : BiometricPrompt.AuthenticationCallback() {
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
-                        onSuccess()
+                        if (delivered.compareAndSet(false, true)) {
+                            activeCancellationSignal = null
+                            onSuccess()
+                        }
                     }
 
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
-                        if (errorCode == BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS ||
-                            errorCode == BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT ||
-                            errorCode == BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE
-                        ) {
-                            onUnavailableOrError(MSG_BIOMETRIC_UNAVAILABLE)
-                        } else if (errorCode != BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED &&
-                            errorCode != BiometricPrompt.BIOMETRIC_ERROR_CANCELED
-                        ) {
-                            onUnavailableOrError(errString?.toString() ?: MSG_BIOMETRIC_UNAVAILABLE)
+                        if (!delivered.compareAndSet(false, true)) return
+                        activeCancellationSignal = null
+                        when (errorCode) {
+                            BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED,
+                            BiometricPrompt.BIOMETRIC_ERROR_CANCELED,
+                            13 -> onCancelled()
+                            BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS,
+                            BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT,
+                            BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE ->
+                                onUnavailableOrError(MSG_BIOMETRIC_UNAVAILABLE)
+                            BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT,
+                            BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT_PERMANENT ->
+                                onUnavailableOrError("Sidik jari terkunci sementara oleh perangkat, gunakan PIN")
+                            else -> onUnavailableOrError(errString?.toString() ?: MSG_BIOMETRIC_UNAVAILABLE)
                         }
                     }
                 }
             )
         } catch (_: Exception) {
+            activeCancellationSignal = null
             onUnavailableOrError(MSG_BIOMETRIC_UNAVAILABLE)
         }
     }
@@ -407,11 +441,16 @@ class AppLockService(
         storage.setBiometricCredentialId(null)
     }
 
+    fun cancelBiometricPrompt() {
+        biometric.cancelAuthentication()
+    }
+
     /**
      * Membuka kunci aplikasi menggunakan sidik jari / kunci layar jika sudah terdaftar.
      */
     fun unlockWithBiometric(
         onUnlocked: () -> Unit,
+        onCancelled: () -> Unit = {},
         onUnavailableOrFailed: (String) -> Unit
     ) {
         if (storage.getBiometricCredentialId().isNullOrBlank() || !biometric.isBiometricSupported()) {
@@ -426,6 +465,7 @@ class AppLockService(
                 storage.setLockoutUntilMillis(0L)
                 onUnlocked()
             },
+            onCancelled = onCancelled,
             onUnavailableOrError = onUnavailableOrFailed
         )
     }
@@ -439,9 +479,10 @@ class AppLockService(
      */
     fun shouldLockAfterElapsed(elapsedMillis: Long, timeout: AutoLockTimeout): Boolean {
         if (!storage.isEnabled()) return false
+        val safeElapsed = elapsedMillis.coerceAtLeast(0L)
         return when (timeout) {
             AutoLockTimeout.ALWAYS -> true
-            else -> elapsedMillis >= timeout.durationMillis
+            else -> safeElapsed >= timeout.durationMillis
         }
     }
 

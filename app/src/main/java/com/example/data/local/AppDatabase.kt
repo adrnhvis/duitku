@@ -15,9 +15,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ReminderEntity::class,
         ExpenseEntity::class,
         ExpenseCategoryEntity::class,
-        DailyExpenseEntity::class
+        DailyExpenseEntity::class,
+        DailyNoteEntity::class,
+        RecurringTemplateEntity::class,
+        DailyCashCloseEntity::class
     ],
-    version = 4,
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -105,6 +108,76 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE expense_categories ADD COLUMN limitAmount INTEGER")
+                db.execSQL("ALTER TABLE expense_categories ADD COLUMN limitPeriod TEXT NOT NULL DEFAULT 'none'")
+            }
+        }
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE budget_positions ADD COLUMN goalBalance INTEGER")
+            }
+        }
+
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS daily_notes (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        noteDateIso TEXT NOT NULL,
+                        categoryKey TEXT NOT NULL,
+                        checklistJson TEXT NOT NULL,
+                        isPinned INTEGER NOT NULL DEFAULT 0,
+                        createdAtMillis INTEGER NOT NULL,
+                        updatedAtMillis INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS recurring_templates (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        defaultAmount INTEGER NOT NULL,
+                        flowTypeKey TEXT NOT NULL,
+                        expenseTypeKey TEXT NOT NULL,
+                        kategoriId TEXT NOT NULL,
+                        frequencyKey TEXT NOT NULL,
+                        note TEXT NOT NULL,
+                        lastUsedDateIso TEXT,
+                        createdAtMillis INTEGER NOT NULL,
+                        updatedAtMillis INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS daily_cash_closes (
+                        dateIso TEXT NOT NULL PRIMARY KEY,
+                        openingCash INTEGER NOT NULL,
+                        recordedIncome INTEGER NOT NULL,
+                        recordedExpense INTEGER NOT NULL,
+                        expectedCash INTEGER NOT NULL,
+                        actualCash INTEGER NOT NULL,
+                        discrepancy INTEGER NOT NULL,
+                        note TEXT NOT NULL,
+                        closedAtMillis INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -112,7 +185,15 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "atur_duit_harian.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7,
+                        MIGRATION_7_8
+                    )
                     .build()
                     .also { INSTANCE = it }
             }

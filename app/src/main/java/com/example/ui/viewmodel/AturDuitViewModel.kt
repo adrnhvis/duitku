@@ -1,24 +1,49 @@
 package com.example.ui.viewmodel
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import java.util.UUID
+import com.example.ai.AiConfig
+import com.example.ai.AiConfigStorage
+import com.example.ai.AiConnectionMode
+import com.example.ai.AiErrorFormatter
+import com.example.ai.AiExpenseDraftItem
+import com.example.ai.AiModelPreset
+import com.example.ai.AiQuickExpenseProvider
 import com.example.ai.FinancialAdviceProvider
+import com.example.ai.FirebaseAiQuickExpenseService
 import com.example.ai.FirebaseFinancialAdviceService
+import com.example.ai.InMemoryAiConfigStorage
 import com.example.data.repository.AturDuitRepository
+import com.example.data.repository.ConfirmedAiExpenseInput
 import com.example.domain.AllocationEngine
 import com.example.domain.DailyExpenseEngine
+import com.example.domain.DailyNoteEngine
+import com.example.domain.RecurringAndCashCloseEngine
 import com.example.domain.ReminderEngine
+import com.example.domain.ReportAnalyticsAndSearchEngine
 import com.example.domain.model.AllocationResult
 import com.example.domain.model.AppDataSnapshot
 import com.example.domain.model.BudgetPosition
+import com.example.domain.model.CategoryLimitAlertTone
+import com.example.domain.model.CategoryLimitPeriod
+import com.example.domain.model.DailyCashCloseRecord
 import com.example.domain.model.DailyExpenseRecord
 import com.example.domain.model.DailyExpenseType
+import com.example.domain.model.DailyNote
 import com.example.domain.model.ExpenseCategory
 import com.example.domain.model.FiredReminderAlert
+import com.example.domain.model.GlobalSearchKind
+import com.example.domain.model.GlobalSearchResult
+import com.example.domain.model.NoteCategory
+import com.example.domain.model.NoteChecklistItem
+import com.example.domain.model.RecurringFlowType
+import com.example.domain.model.RecurringFrequency
+import com.example.domain.model.RecurringTemplate
 import com.example.domain.model.ReminderItem
 import com.example.domain.model.ReminderOffset
 import com.example.domain.model.ReminderPriority
@@ -33,8 +58,12 @@ import com.example.notification.NotificationService
 import com.example.security.AppLockService
 import com.example.security.AppLockState
 import com.example.security.AutoLockTimeout
+import com.example.security.LockAuthMode
 import com.example.security.PinVerifyOutcome
 import com.example.ui.components.AiAdviceUiState
+import com.example.ui.theme.InMemoryThemePreferenceStorage
+import com.example.ui.theme.ThemeMode
+import com.example.ui.theme.ThemePreferenceStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -51,15 +80,61 @@ import kotlinx.coroutines.launch
 enum class AppTab(val label: String) {
     Home("Beranda"),
     Positions("Pos"),
-    Reminders("Pengingat"),
-    Reports("Laporan"),
-    Settings("Pengaturan")
+    Expenses("Pengeluaran"),
+    Tasks("Tugas"),
+    Reports("Laporan")
 }
 
 enum class ReportSegment(val label: String) {
     History("Riwayat"),
-    Expenses("Pengeluaran"),
     Summary("Ringkasan")
+}
+
+enum class SettingsSection(val title: String) {
+    Appearance("Tampilan"),
+    AiConfig("Konfigurasi AI"),
+    Finance("Keuangan"),
+    Categories("Kategori Pengeluaran"),
+    Notifications("Notifikasi"),
+    Security("Keamanan"),
+    Backup("Cadangan Data"),
+    Advanced("Lanjutan")
+}
+
+sealed interface AppDestination {
+    data class MainTab(val tab: AppTab) : AppDestination
+    data object DebtsReceivables : AppDestination
+    data object DailyNotes : AppDestination
+    data object GlobalSearch : AppDestination
+    data object QuickExpenseAi : AppDestination
+    data class Settings(val section: SettingsSection) : AppDestination
+
+    val headerTitle: String
+        get() = when (this) {
+            is MainTab -> tab.label
+            DebtsReceivables -> "Hutang & Piutang"
+            DailyNotes -> "Catatan Harian"
+            GlobalSearch -> "Cari Semua Data"
+            QuickExpenseAi -> "Input Cepat AI"
+            is Settings -> section.title
+        }
+
+    val isSecondaryScreen: Boolean
+        get() = this !is MainTab
+}
+
+sealed interface AiQuickExpenseState {
+    data object Idle : AiQuickExpenseState
+    data object Analyzing : AiQuickExpenseState
+    data class ReviewReady(
+        val summaryNote: String,
+        val drafts: List<AiExpenseDraftItem>,
+        val usedImage: Boolean
+    ) : AiQuickExpenseState
+    data class Error(
+        val message: String,
+        val technicalDetail: String? = null
+    ) : AiQuickExpenseState
 }
 
 data class BuiltInTestCaseResult(
@@ -69,8 +144,10 @@ data class BuiltInTestCaseResult(
 
 data class AturDuitUiState(
     val isLoading: Boolean = true,
+    val currentDestination: AppDestination = AppDestination.MainTab(AppTab.Home),
+    val navigationHistory: List<AppDestination> = emptyList(),
+    val isSidebarOpen: Boolean = false,
     val activeTab: AppTab = AppTab.Home,
-    val lastMainTab: AppTab = AppTab.Home,
     val selectedReportSegment: ReportSegment = ReportSegment.History,
     val snapshot: AppDataSnapshot = AllocationEngine.createDefaultSnapshot(),
     val breakdown: TargetBreakdown = AllocationEngine.getSortedPositionsWithTargets(
@@ -81,6 +158,7 @@ data class AturDuitUiState(
     val incomeInput: String = "",
     val lastAllocationResult: AllocationResult? = null,
     val lastAllocationDateIso: String? = null,
+    val pendingAllocationScroll: Boolean = false,
     val selectedMonthIso: String = AllocationEngine.currentMonthIso(),
     val selectedWeekStartIso: String = AllocationEngine.weekRangeForDate(AllocationEngine.todayIso()).first,
     val reportPeriodMode: ReportPeriodMode = ReportPeriodMode.MONTH,
@@ -88,6 +166,7 @@ data class AturDuitUiState(
     // Isolated Reminder & Notification State
     val reminders: List<ReminderItem> = emptyList(),
     val reminderFilterType: ReminderType? = null,
+    val selectedDebtType: ReminderType = ReminderType.HUTANG_SAYA,
     val reminderCheckNowMillis: Long = System.currentTimeMillis(),
     val activeBannerAlert: FiredReminderAlert? = null,
     val missedRemindersOnLaunch: List<FiredReminderAlert> = emptyList(),
@@ -97,15 +176,49 @@ data class AturDuitUiState(
     val appLockState: AppLockState = AppLockState(),
     val lockErrorMessage: String? = null,
     val lockoutRemainingSeconds: Int = 0,
+    val lockSessionId: Long = if (appLockState.isLocked) 1L else 0L,
+    val lockAuthMode: LockAuthMode = if (appLockState.isLocked && appLockState.canUseBiometricUnlock) {
+        LockAuthMode.BIOMETRIC_FIRST
+    } else {
+        LockAuthMode.PIN_FALLBACK
+    },
+    val hasAutoPromptedBiometricForSession: Boolean = false,
     // Catatan Pengeluaran Harian & Kategori (murni catatan)
     val dailyExpenses: List<DailyExpenseRecord> = emptyList(),
     val expenseCategories: List<ExpenseCategory> = DailyExpenseEngine.defaultCategories(),
     val selectedExpenseMonthIso: String = AllocationEngine.currentMonthIso(),
     val expenseTypeFilter: DailyExpenseType? = null,
+    val expenseSourceFilterId: String? = null,
     val expenseCategoryFilterId: String? = null,
     // AI Personalized Financial Advice
-    val aiAdviceState: AiAdviceUiState = AiAdviceUiState.Idle
+    val aiAdviceState: AiAdviceUiState = AiAdviceUiState.Idle,
+    // AI Quick Expense (Natural Text / Receipt Photo)
+    val aiQuickExpenseInputText: String = "",
+    val aiQuickExpenseImageUri: String? = null,
+    val aiQuickExpenseState: AiQuickExpenseState = AiQuickExpenseState.Idle,
+    // Catatan Harian (Notepad Lokal Offline)
+    val dailyNotes: List<DailyNote> = emptyList(),
+    val noteSearchQuery: String = "",
+    val selectedNoteCategoryFilter: NoteCategory? = null,
+    // Transaksi Berulang & Tutup Kas Harian (Rilis 2 Offline)
+    val recurringTemplates: List<RecurringTemplate> = emptyList(),
+    val dailyCashCloses: List<DailyCashCloseRecord> = emptyList(),
+    val activeCashCloseDateIso: String? = null,
+    // Pencarian Global Lintas Data (Rilis 3 Offline)
+    val globalSearchQuery: String = "",
+    val globalSearchKindFilter: GlobalSearchKind? = null,
+    // Preferensi Tema Aplikasi (Ikuti Sistem / Terang / Gelap)
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    // Konfigurasi Koneksi, API Key, & Model AI
+    val aiConfig: AiConfig = AiConfig(),
+    // Penanda transaksi mutasi data sedang berjalan (mencegah eksekusi ganda)
+    val isProcessingTransaction: Boolean = false
 ) {
+    val isSecondaryScreen: Boolean
+        get() = currentDestination.isSecondaryScreen
+
+    val canHandleBackNavigation: Boolean
+        get() = isSidebarOpen || navigationHistory.isNotEmpty() || currentDestination != AppDestination.MainTab(AppTab.Home)
     val activeReportDateRange: ReportDateRange
         get() = AllocationEngine.resolveReportDateRange(
             mode = reportPeriodMode,
@@ -136,7 +249,10 @@ class AturDuitViewModel(
     private val repository: AturDuitRepository,
     val notificationService: NotificationService,
     private val appLockService: AppLockService,
-    private val financialAdviceProvider: FinancialAdviceProvider = FirebaseFinancialAdviceService()
+    private val aiConfigStorage: AiConfigStorage = InMemoryAiConfigStorage(),
+    private val financialAdviceProvider: FinancialAdviceProvider = FirebaseFinancialAdviceService(aiConfigStorage),
+    private val aiQuickExpenseProvider: AiQuickExpenseProvider = FirebaseAiQuickExpenseService(aiConfigStorage),
+    private val themePreferenceStorage: ThemePreferenceStorage = InMemoryThemePreferenceStorage()
 ) : ViewModel() {
 
     private val initialLockState = appLockService.loadInitialState()
@@ -145,7 +261,15 @@ class AturDuitViewModel(
         AturDuitUiState(
             notificationPermissionStatus = notificationService.permissionStatus.value,
             appLockState = initialLockState,
-            lockoutRemainingSeconds = appLockService.remainingLockoutSeconds()
+            lockoutRemainingSeconds = appLockService.remainingLockoutSeconds(),
+            lockSessionId = if (initialLockState.isLocked) 1L else 0L,
+            lockAuthMode = if (initialLockState.isLocked && initialLockState.canUseBiometricUnlock) {
+                LockAuthMode.BIOMETRIC_FIRST
+            } else {
+                LockAuthMode.PIN_FALLBACK
+            },
+            themeMode = themePreferenceStorage.loadThemeMode(),
+            aiConfig = aiConfigStorage.loadConfig()
         )
     )
     val uiState: StateFlow<AturDuitUiState> = _uiState.asStateFlow()
@@ -155,6 +279,32 @@ class AturDuitViewModel(
 
     private var backgroundedAtMillis: Long = 0L
     private var lastUserInteractionMillis: Long = System.currentTimeMillis()
+    private var pendingLockedBannerAlert: FiredReminderAlert? = null
+    private val transactionLock = Any()
+    private var transactionInFlight: Boolean = false
+
+    private fun launchSingleFlightTransaction(block: suspend () -> Unit) {
+        val acquired = synchronized(transactionLock) {
+            if (transactionInFlight) {
+                false
+            } else {
+                transactionInFlight = true
+                true
+            }
+        }
+        if (!acquired) return
+        _uiState.update { it.copy(isProcessingTransaction = true) }
+        viewModelScope.launch {
+            try {
+                block()
+            } finally {
+                synchronized(transactionLock) {
+                    transactionInFlight = false
+                }
+                _uiState.update { it.copy(isProcessingTransaction = false) }
+            }
+        }
+    }
 
     init {
         viewModelScope.launch {
@@ -186,13 +336,22 @@ class AturDuitViewModel(
                         } else {
                             state.appLockState
                         }
+                        val becameLocked = shouldIdleLock && !state.appLockState.isLocked
                         state.copy(
                             lockoutRemainingSeconds = remainingCooldown,
                             appLockState = nextLockState,
-                            lockErrorMessage = if (remainingCooldown == 0 && currentState.lockoutRemainingSeconds > 0) {
-                                null
+                            isSidebarOpen = if (nextLockState.isLocked) false else state.isSidebarOpen,
+                            lockSessionId = if (becameLocked) state.lockSessionId + 1L else state.lockSessionId,
+                            lockAuthMode = if (becameLocked) {
+                                if (nextLockState.canUseBiometricUnlock) LockAuthMode.BIOMETRIC_FIRST else LockAuthMode.PIN_FALLBACK
                             } else {
-                                state.lockErrorMessage
+                                state.lockAuthMode
+                            },
+                            hasAutoPromptedBiometricForSession = if (becameLocked) false else state.hasAutoPromptedBiometricForSession,
+                            lockErrorMessage = when {
+                                becameLocked -> null
+                                remainingCooldown == 0 && currentState.lockoutRemainingSeconds > 0 -> null
+                                else -> state.lockErrorMessage
                             }
                         )
                     }
@@ -241,6 +400,30 @@ class AturDuitViewModel(
         }
 
         viewModelScope.launch {
+            repository.dailyNotesFlow.collect { notes ->
+                _uiState.update { state ->
+                    state.copy(dailyNotes = notes)
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            repository.recurringTemplatesFlow.collect { templates ->
+                _uiState.update { state ->
+                    state.copy(recurringTemplates = templates)
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            repository.dailyCashClosesFlow.collect { closes ->
+                _uiState.update { state ->
+                    state.copy(dailyCashCloses = closes)
+                }
+            }
+        }
+
+        viewModelScope.launch {
             notificationService.permissionStatus.collect { status ->
                 _uiState.update { it.copy(notificationPermissionStatus = status) }
             }
@@ -254,11 +437,16 @@ class AturDuitViewModel(
 
         viewModelScope.launch {
             notificationService.bannerAlerts.collect { alert ->
-                _uiState.update {
-                    it.copy(
-                        activeBannerAlert = alert,
-                        reminderCheckNowMillis = System.currentTimeMillis()
-                    )
+                _uiState.update { state ->
+                    if (state.appLockState.isLocked) {
+                        pendingLockedBannerAlert = alert
+                        state.copy(reminderCheckNowMillis = System.currentTimeMillis())
+                    } else {
+                        state.copy(
+                            activeBannerAlert = alert,
+                            reminderCheckNowMillis = System.currentTimeMillis()
+                        )
+                    }
                 }
             }
         }
@@ -288,22 +476,93 @@ class AturDuitViewModel(
         repository.updateLastReminderCheckMillis(now)
     }
 
+    fun openSidebar() {
+        onUserInteraction()
+        if (_uiState.value.appLockState.isLocked) return
+        _uiState.update { it.copy(isSidebarOpen = true) }
+    }
+
+    fun closeSidebar() {
+        onUserInteraction()
+        _uiState.update { it.copy(isSidebarOpen = false) }
+    }
+
     fun selectTab(tab: AppTab) {
         onUserInteraction()
+        val now = System.currentTimeMillis()
+        val target = AppDestination.MainTab(tab)
         _uiState.update { state ->
-            val rememberedMain = if (tab != AppTab.Settings) tab else state.lastMainTab
+            val updatedHistory = when {
+                state.currentDestination == target -> state.navigationHistory
+                tab == AppTab.Home -> emptyList()
+                else -> (state.navigationHistory + state.currentDestination).takeLast(20)
+            }
             state.copy(
+                currentDestination = target,
+                navigationHistory = updatedHistory,
+                isSidebarOpen = false,
                 activeTab = tab,
-                lastMainTab = rememberedMain
+                reminderCheckNowMillis = now
             )
         }
     }
 
-    fun navigateBackFromSettings() {
+    fun navigateToSidebar(destination: AppDestination) {
+        onUserInteraction()
+        if (_uiState.value.appLockState.isLocked) return
+        val now = System.currentTimeMillis()
+        _uiState.update { state ->
+            val updatedHistory = if (state.currentDestination != destination) {
+                (state.navigationHistory + state.currentDestination).takeLast(20)
+            } else {
+                state.navigationHistory
+            }
+            state.copy(
+                currentDestination = destination,
+                navigationHistory = updatedHistory,
+                isSidebarOpen = false,
+                activeTab = (destination as? AppDestination.MainTab)?.tab ?: state.activeTab,
+                reminderCheckNowMillis = now
+            )
+        }
+    }
+
+    fun openDebtsAndReceivables(initialType: ReminderType? = null) {
+        navigateToSidebar(AppDestination.DebtsReceivables)
+        if (initialType != null && initialType.isDebtOrReceivable) {
+            _uiState.update { it.copy(selectedDebtType = initialType) }
+        }
+    }
+
+    fun selectDebtType(type: ReminderType) {
+        onUserInteraction()
+        if (type.isDebtOrReceivable) {
+            _uiState.update { it.copy(selectedDebtType = type) }
+        }
+    }
+
+    fun navigateBack() {
         onUserInteraction()
         _uiState.update { state ->
-            val target = if (state.lastMainTab != AppTab.Settings) state.lastMainTab else AppTab.Home
-            state.copy(activeTab = target)
+            if (state.isSidebarOpen) {
+                return@update state.copy(isSidebarOpen = false)
+            }
+            val history = state.navigationHistory
+            if (history.isNotEmpty()) {
+                val previous = history.last()
+                state.copy(
+                    currentDestination = previous,
+                    navigationHistory = history.dropLast(1),
+                    activeTab = (previous as? AppDestination.MainTab)?.tab ?: state.activeTab
+                )
+            } else if (state.currentDestination != AppDestination.MainTab(AppTab.Home)) {
+                state.copy(
+                    currentDestination = AppDestination.MainTab(AppTab.Home),
+                    activeTab = AppTab.Home
+                )
+            } else {
+                state
+            }
         }
     }
 
@@ -327,27 +586,33 @@ class AturDuitViewModel(
 
     fun divideIncomeNow() {
         val state = _uiState.value
+        if (state.isProcessingTransaction) return
         val income = state.incomeInput.toLongOrNull()
         if (state.incomeInput.isBlank() || income == null || income < 0L) {
             emitMessage("Masukkan nominal pendapatan yang valid (minimal Rp 0).")
             return
         }
 
-        viewModelScope.launch {
-            val dateIso = state.selectedDateIso
+        val dateIso = state.selectedDateIso
+        launchSingleFlightTransaction {
             val result = repository.recordIncome(dateIso, income)
             _uiState.update {
                 it.copy(
                     lastAllocationResult = result,
                     lastAllocationDateIso = dateIso,
+                    pendingAllocationScroll = true,
                     incomeInput = ""
                 )
             }
         }
     }
 
+    fun consumeAllocationScroll() {
+        _uiState.update { it.copy(pendingAllocationScroll = false) }
+    }
+
     fun coverShortfallsFromBuffer() {
-        viewModelScope.launch {
+        launchSingleFlightTransaction {
             val outcome = repository.coverShortfallsFromBuffer()
             if (outcome.totalCovered > 0L) {
                 val detail = outcome.coveredItems.joinToString(", ") {
@@ -372,25 +637,15 @@ class AturDuitViewModel(
             emitMessage("Masukkan jumlah yang valid.")
             return
         }
-        val state = _uiState.value
-        val available = when (posId) {
-            AllocationEngine.BUFFER_POS_ID -> state.snapshot.bufferBalance
-            AllocationEngine.JAJAN_POS_ID -> state.snapshot.jajanBalance
-            else -> state.snapshot.positions.find { it.id == posId }?.balance ?: 0L
-        }
-        if (amount > available) {
-            emitMessage("Jumlah melebihi saldo tersedia (${AllocationEngine.formatRupiah(available)}).")
-            return
-        }
 
-        viewModelScope.launch {
+        launchSingleFlightTransaction {
             repository.spendFromTarget(posId, amount, dateIso, note.trim())
             emitMessage("Berhasil mencatat pengeluaran sebesar ${AllocationEngine.formatRupiah(amount)}.")
         }
     }
 
     fun deleteExpenseEntry(expenseId: String) {
-        viewModelScope.launch {
+        launchSingleFlightTransaction {
             repository.deleteExpenseEntry(expenseId)
             emitMessage("Catatan pengeluaran dihapus dan saldo pos dikembalikan.")
         }
@@ -398,15 +653,23 @@ class AturDuitViewModel(
 
     // ==================== CATATAN PENGELUARAN HARIAN & KATEGORI ====================
 
-    fun openTodayExpensesInReports() {
+    fun openTodayExpenses() {
         onUserInteraction()
-        _uiState.update {
-            it.copy(
-                activeTab = AppTab.Reports,
-                lastMainTab = AppTab.Reports,
-                selectedReportSegment = ReportSegment.Expenses,
+        val target = AppDestination.MainTab(AppTab.Expenses)
+        _uiState.update { state ->
+            val updatedHistory = if (state.currentDestination != target) {
+                (state.navigationHistory + state.currentDestination).takeLast(20)
+            } else {
+                state.navigationHistory
+            }
+            state.copy(
+                currentDestination = target,
+                navigationHistory = updatedHistory,
+                isSidebarOpen = false,
+                activeTab = AppTab.Expenses,
                 selectedExpenseMonthIso = AllocationEngine.currentMonthIso(),
                 expenseTypeFilter = null,
+                expenseSourceFilterId = null,
                 expenseCategoryFilterId = null
             )
         }
@@ -431,6 +694,11 @@ class AturDuitViewModel(
         _uiState.update { it.copy(expenseTypeFilter = type) }
     }
 
+    fun setExpenseSourceFilter(sourceId: String?) {
+        onUserInteraction()
+        _uiState.update { it.copy(expenseSourceFilterId = sourceId) }
+    }
+
     fun setExpenseCategoryFilter(categoryId: String?) {
         onUserInteraction()
         _uiState.update { it.copy(expenseCategoryFilterId = categoryId) }
@@ -443,7 +711,8 @@ class AturDuitViewModel(
         jenis: DailyExpenseType,
         kategoriId: String,
         tanggal: String,
-        catatan: String
+        catatan: String,
+        fromTemplateId: String? = null
     ): String? {
         val cleanName = nama.trim()
         if (cleanName.isEmpty()) return "Nama pengeluaran wajib diisi."
@@ -470,10 +739,33 @@ class AturDuitViewModel(
             linkedPosExpenseId = null
         )
 
-        viewModelScope.launch {
+        launchSingleFlightTransaction {
             repository.saveDailyExpense(record)
+            if (!fromTemplateId.isNullOrBlank()) {
+                repository.markRecurringTemplateUsed(fromTemplateId, cleanDate)
+            }
             if (existing == null) {
-                _events.emit(UiMessageEvent.ShowUndoExpenseSaved(expenseId = recordId))
+                val updatedRecords = _uiState.value.dailyExpenses
+                    .filterNot { it.id == recordId } + record
+                val targetCat = _uiState.value.expenseCategories.find { it.id == record.kategoriId }
+                val limitPreview = if (targetCat != null && targetCat.hasActiveLimit) {
+                    DailyExpenseEngine.previewCategoryLimitStatus(
+                        category = targetCat,
+                        records = updatedRecords,
+                        candidateAmount = 0L,
+                        candidateDateIso = cleanDate
+                    )
+                } else {
+                    null
+                }
+                val message = when (limitPreview?.tone) {
+                    CategoryLimitAlertTone.EXCEEDED ->
+                        "Tersimpan • Batas ${targetCat?.nama} (${limitPreview.period.label.lowercase()}) terlampaui!"
+                    CategoryLimitAlertTone.WARNING ->
+                        "Tersimpan • ${targetCat?.nama} capai ${limitPreview.progressPercent.toInt()}% batas"
+                    else -> "Tersimpan"
+                }
+                _events.emit(UiMessageEvent.ShowUndoExpenseSaved(expenseId = recordId, message = message))
             } else {
                 emitMessage("Catatan pengeluaran diperbarui.")
             }
@@ -482,14 +774,14 @@ class AturDuitViewModel(
     }
 
     fun undoSavedDailyExpense(expenseId: String) {
-        viewModelScope.launch {
+        launchSingleFlightTransaction {
             repository.deleteDailyExpense(expenseId)
             emitMessage("Catatan pengeluaran diurungkan.")
         }
     }
 
     fun deleteDailyExpense(expenseId: String) {
-        viewModelScope.launch {
+        launchSingleFlightTransaction {
             repository.deleteDailyExpense(expenseId)
             emitMessage("Catatan pengeluaran dihapus.")
         }
@@ -504,7 +796,7 @@ class AturDuitViewModel(
             bawaan = false,
             isSystemPos = false
         )
-        viewModelScope.launch {
+        launchSingleFlightTransaction {
             repository.addExpenseCategory(category)
             emitMessage("Kategori \"${category.nama}\" ditambahkan.")
         }
@@ -524,9 +816,34 @@ class AturDuitViewModel(
         )
         if (error != null) return error
 
-        viewModelScope.launch {
+        launchSingleFlightTransaction {
             repository.renameExpenseCategory(categoryId, newName.trim())
             emitMessage("Nama kategori diperbarui.")
+        }
+        return null
+    }
+
+    fun updateCategoryLimit(
+        categoryId: String,
+        limitAmount: Long?,
+        limitPeriod: CategoryLimitPeriod
+    ): String? {
+        val target = _uiState.value.expenseCategories.find { it.id == categoryId }
+            ?: return "Kategori tidak ditemukan."
+        if (target.isSystemPos || target.id == DailyExpenseEngine.CAT_PEMBAYARAN_POS_ID) {
+            return "Kategori sistem tidak mendukung batas pengeluaran."
+        }
+        if (limitPeriod != CategoryLimitPeriod.NONE && (limitAmount == null || limitAmount <= 0L)) {
+            return "Masukkan nominal batas lebih dari Rp 0."
+        }
+        launchSingleFlightTransaction {
+            repository.updateCategoryLimit(categoryId, limitAmount, limitPeriod)
+            val msg = if (limitPeriod == CategoryLimitPeriod.NONE || limitAmount == null) {
+                "Batas kategori \"${target.nama}\" dihapus."
+            } else {
+                "Batas ${limitPeriod.label.lowercase()} \"${target.nama}\" disimpan."
+            }
+            emitMessage(msg)
         }
         return null
     }
@@ -537,7 +854,7 @@ class AturDuitViewModel(
             emitMessage("Kategori \"${target.nama}\" tidak dapat dihapus.")
             return
         }
-        viewModelScope.launch {
+        launchSingleFlightTransaction {
             repository.deleteExpenseCategoryAndReassign(
                 categoryId = categoryId,
                 targetCategoryId = reassignTargetCategoryId
@@ -558,17 +875,29 @@ class AturDuitViewModel(
             emitMessage("Nominal pendapatan tidak valid.")
             return
         }
-        viewModelScope.launch {
+        launchSingleFlightTransaction {
             repository.updateHistoryEntry(entryId, newDateIso, newIncome)
-            _uiState.update { it.copy(lastAllocationResult = null, lastAllocationDateIso = null) }
+            _uiState.update {
+                it.copy(
+                    lastAllocationResult = null,
+                    lastAllocationDateIso = null,
+                    pendingAllocationScroll = false
+                )
+            }
             emitMessage("Entri riwayat diperbarui dan saldo disinkronkan.")
         }
     }
 
     fun deleteHistoryEntry(entryId: String) {
-        viewModelScope.launch {
+        launchSingleFlightTransaction {
             repository.deleteHistoryEntry(entryId)
-            _uiState.update { it.copy(lastAllocationResult = null, lastAllocationDateIso = null) }
+            _uiState.update {
+                it.copy(
+                    lastAllocationResult = null,
+                    lastAllocationDateIso = null,
+                    pendingAllocationScroll = false
+                )
+            }
             emitMessage("Entri riwayat dihapus dan saldo disesuaikan.")
         }
     }
@@ -630,12 +959,16 @@ class AturDuitViewModel(
         editId: String?,
         name: String,
         percent: Double,
-        priority: Int
+        priority: Int,
+        goalBalance: Long? = null
     ): String? {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return "Nama pos tidak boleh kosong."
-        if (percent <= 0.0 || percent > 100.0) return "Persentase harus antara 0.01% hingga 100%."
+        if (!percent.isFinite() || percent <= 0.0 || percent > 100.0) {
+            return "Persentase harus antara 0.01% hingga 100%."
+        }
         if (priority < 1) return "Prioritas minimal angka 1."
+        if (goalBalance != null && goalBalance < 0L) return "Target saldo tidak valid."
 
         val otherPercent = _uiState.value.snapshot.positions
             .filter { it.id != editId }
@@ -646,9 +979,31 @@ class AturDuitViewModel(
             return "Total persentase melebihi 100%! Maksimal tersisa: ${AllocationEngine.formatPercent(sisa)}."
         }
 
-        viewModelScope.launch {
-            repository.savePosition(editId, trimmed, percent, priority)
+        val cleanGoal = goalBalance?.takeIf { it > 0L }
+        launchSingleFlightTransaction {
+            repository.savePosition(editId, trimmed, percent, priority, cleanGoal)
             emitMessage(if (editId == null) "Pos baru ditambahkan." else "Pos berhasil diperbarui.")
+        }
+        return null
+    }
+
+    fun updatePositionGoal(posId: String, goalBalance: Long?): String? {
+        onUserInteraction()
+        val pos = _uiState.value.snapshot.positions.find { it.id == posId }
+            ?: return "Pos tidak ditemukan."
+        if (goalBalance != null && goalBalance < 0L) {
+            return "Target saldo tidak valid."
+        }
+        val cleanGoal = goalBalance?.takeIf { it > 0L }
+        launchSingleFlightTransaction {
+            repository.updatePositionGoal(posId, cleanGoal)
+            emitMessage(
+                if (cleanGoal == null) {
+                    "Target saldo ${pos.name} dihapus."
+                } else {
+                    "Target saldo ${pos.name} disimpan."
+                }
+            )
         }
         return null
     }
@@ -658,8 +1013,15 @@ class AturDuitViewModel(
             emitMessage("Minimal harus ada 1 pos wajib.")
             return
         }
-        viewModelScope.launch {
+        launchSingleFlightTransaction {
             repository.deletePosition(posId)
+            _uiState.update { state ->
+                if (state.expenseSourceFilterId == posId && state.dailyExpenses.none { it.sumberPosId == posId }) {
+                    state.copy(expenseSourceFilterId = null)
+                } else {
+                    state
+                }
+            }
             emitMessage("Pos dihapus. Sisa persen otomatis menjadi Jajan.")
         }
     }
@@ -673,7 +1035,7 @@ class AturDuitViewModel(
             emitMessage("Rasio penyangga harus antara 0% sampai 100%.")
             return
         }
-        viewModelScope.launch {
+        launchSingleFlightTransaction {
             repository.updateGeneralSettings(totalTarget, bufferRatio)
             emitMessage("Pengaturan target & rasio berhasil disimpan.")
         }
@@ -748,7 +1110,7 @@ class AturDuitViewModel(
             )
         }
 
-        viewModelScope.launch {
+        launchSingleFlightTransaction {
             repository.saveReminder(item)
             notificationService.rescheduleAll()
             _uiState.update { it.copy(reminderCheckNowMillis = System.currentTimeMillis()) }
@@ -758,9 +1120,10 @@ class AturDuitViewModel(
     }
 
     fun toggleReminderStatus(reminderId: String) {
-        viewModelScope.launch {
+        launchSingleFlightTransaction {
             val nextRecurring = repository.toggleReminderStatus(reminderId)
             notificationService.rescheduleAll()
+            _uiState.update { it.copy(reminderCheckNowMillis = System.currentTimeMillis()) }
             if (nextRecurring != null) {
                 emitMessage(
                     "Ditandai selesai! Jadwal berikutnya otomatis dibuat untuk ${AllocationEngine.formatIndonesianDate(nextRecurring.tanggalJatuhTempo)}."
@@ -770,7 +1133,7 @@ class AturDuitViewModel(
     }
 
     fun deleteReminder(reminderId: String) {
-        viewModelScope.launch {
+        launchSingleFlightTransaction {
             repository.deleteReminder(reminderId)
             notificationService.cancelReminder(reminderId)
             notificationService.rescheduleAll()
@@ -781,29 +1144,59 @@ class AturDuitViewModel(
     fun recordInstallmentPayment(
         reminderId: String,
         amount: Long,
-        dateIso: String
+        dateIso: String,
+        cashOption: com.example.domain.model.DebtPaymentCashOption =
+            com.example.domain.model.DebtPaymentCashOption()
     ) {
         if (amount <= 0L) {
             emitMessage("Nominal pembayaran harus lebih dari Rp 0.")
             return
         }
-        viewModelScope.launch {
-            val outcome = repository.recordInstallmentPayment(reminderId, amount, dateIso)
+        launchSingleFlightTransaction {
+            val outcome = repository.recordInstallmentPayment(reminderId, amount, dateIso, cashOption)
             notificationService.rescheduleAll()
+            _uiState.update { it.copy(reminderCheckNowMillis = System.currentTimeMillis()) }
             if (outcome != null) {
-                val (updated, nextRecurring) = outcome
-                if (updated.status == ReminderStatus.SELESAI) {
-                    val extra = if (nextRecurring != null) {
+                val updated = outcome.updatedReminder
+                val nextRecurring = outcome.nextRecurringReminder
+                val lunasExtra = if (updated.status == ReminderStatus.SELESAI) {
+                    val recurInfo = if (nextRecurring != null) {
                         " Jadwal berulang berikutnya dibuat (${AllocationEngine.formatIndonesianDate(nextRecurring.tanggalJatuhTempo)})."
                     } else {
                         ""
                     }
-                    emitMessage("Pembayaran dicatat — lunas & otomatis selesai!$extra")
+                    " Status lunas!$recurInfo"
                 } else {
-                    emitMessage(
-                        "Cicilan ${AllocationEngine.formatRupiah(amount)} dicatat. Sisa: ${AllocationEngine.formatRupiah(updated.sisa)}."
-                    )
+                    " Sisa: ${AllocationEngine.formatRupiah(updated.sisa)}."
                 }
+
+                val formattedAmount = AllocationEngine.formatRupiah(amount)
+                val msg = when (outcome.cashMode) {
+                    com.example.domain.model.DebtPaymentCashMode.DEDUCT_POS -> {
+                        val posLabel = outcome.targetPosName ?: "Pos"
+                        "Pembayaran $formattedAmount dicatat, saldo $posLabel dikurangi & masuk ke Pengeluaran.$lunasExtra"
+                    }
+                    com.example.domain.model.DebtPaymentCashMode.ALLOCATE_INCOME -> {
+                        "Piutang $formattedAmount diterima & langsung dibagi ke pos.$lunasExtra"
+                    }
+                    com.example.domain.model.DebtPaymentCashMode.DEPOSIT_POS -> {
+                        val posLabel = outcome.targetPosName ?: "Dana Penyangga"
+                        "Piutang $formattedAmount diterima & masuk ke saldo $posLabel.$lunasExtra"
+                    }
+                    com.example.domain.model.DebtPaymentCashMode.RECORD_ONLY -> {
+                        if (updated.status == ReminderStatus.SELESAI) {
+                            val recurInfo = if (nextRecurring != null) {
+                                " Jadwal berulang berikutnya dibuat (${AllocationEngine.formatIndonesianDate(nextRecurring.tanggalJatuhTempo)})."
+                            } else {
+                                ""
+                            }
+                            "Pembayaran dicatat — lunas & otomatis selesai!$recurInfo"
+                        } else {
+                            "Cicilan $formattedAmount dicatat. Sisa: ${AllocationEngine.formatRupiah(updated.sisa)}."
+                        }
+                    }
+                }
+                emitMessage(msg)
             }
         }
     }
@@ -843,22 +1236,43 @@ class AturDuitViewModel(
 
     fun onAppBackgrounded() {
         backgroundedAtMillis = System.currentTimeMillis()
+        appLockService.cancelBiometricPrompt()
     }
 
     fun onAppForegrounded() {
         val now = System.currentTimeMillis()
         val refreshed = appLockService.loadInitialState()
         val current = _uiState.value.appLockState
-        val elapsed = if (backgroundedAtMillis > 0L) (now - backgroundedAtMillis) else 0L
+        val wasBackgrounded = backgroundedAtMillis > 0L
+        val elapsed = if (wasBackgrounded) (now - backgroundedAtMillis).coerceAtLeast(0L) else 0L
         val shouldLock = current.isEnabled && (
             current.isLocked ||
-                (backgroundedAtMillis > 0L && appLockService.shouldLockAfterElapsed(elapsed, current.autoLockTimeout))
+                (wasBackgrounded && appLockService.shouldLockAfterElapsed(elapsed, current.autoLockTimeout))
             )
         backgroundedAtMillis = 0L
-        _uiState.update {
-            it.copy(
-                appLockState = refreshed.copy(isLocked = shouldLock),
-                lockoutRemainingSeconds = appLockService.remainingLockoutSeconds(now)
+        _uiState.update { state ->
+            val nextLockState = refreshed.copy(isLocked = shouldLock)
+            val reEnteredLock = shouldLock && (!state.appLockState.isLocked || wasBackgrounded)
+            val nextSessionId = if (reEnteredLock) state.lockSessionId + 1L else state.lockSessionId
+            val nextHasPrompted = when {
+                !shouldLock -> false
+                reEnteredLock -> false
+                else -> state.hasAutoPromptedBiometricForSession
+            }
+            val nextMode = when {
+                !shouldLock -> LockAuthMode.PIN_FALLBACK
+                reEnteredLock -> if (nextLockState.canUseBiometricUnlock) LockAuthMode.BIOMETRIC_FIRST else LockAuthMode.PIN_FALLBACK
+                else -> state.lockAuthMode
+            }
+            state.copy(
+                appLockState = nextLockState,
+                isSidebarOpen = if (shouldLock) false else state.isSidebarOpen,
+                lockoutRemainingSeconds = appLockService.remainingLockoutSeconds(now),
+                lockSessionId = nextSessionId,
+                lockAuthMode = nextMode,
+                hasAutoPromptedBiometricForSession = nextHasPrompted,
+                lockErrorMessage = if (reEnteredLock) null else state.lockErrorMessage,
+                reminderCheckNowMillis = now
             )
         }
         if (!shouldLock) {
@@ -866,21 +1280,57 @@ class AturDuitViewModel(
         }
     }
 
+    fun triggerAutoBiometricPromptIfEligible() {
+        val state = _uiState.value
+        if (!state.appLockState.isLocked ||
+            !state.appLockState.canUseBiometricUnlock ||
+            state.hasAutoPromptedBiometricForSession
+        ) {
+            return
+        }
+        val sessionId = state.lockSessionId
+        _uiState.update {
+            it.copy(
+                hasAutoPromptedBiometricForSession = true,
+                lockAuthMode = LockAuthMode.BIOMETRIC_FIRST,
+                lockErrorMessage = null
+            )
+        }
+        launchBiometricUnlock(sessionId)
+    }
+
+    fun switchToPinFallback() {
+        appLockService.cancelBiometricPrompt()
+        _uiState.update {
+            it.copy(
+                hasAutoPromptedBiometricForSession = true,
+                lockAuthMode = LockAuthMode.PIN_FALLBACK,
+                lockErrorMessage = null
+            )
+        }
+    }
+
     fun submitUnlockPin(pin: String) {
         when (val outcome = appLockService.verifyPin(pin)) {
             is PinVerifyOutcome.Success -> {
+                appLockService.cancelBiometricPrompt()
                 lastUserInteractionMillis = System.currentTimeMillis()
+                val bufferedAlert = pendingLockedBannerAlert
+                pendingLockedBannerAlert = null
                 _uiState.update {
                     it.copy(
                         appLockState = it.appLockState.copy(isLocked = false, failedAttempts = 0),
                         lockErrorMessage = null,
-                        lockoutRemainingSeconds = 0
+                        lockoutRemainingSeconds = 0,
+                        hasAutoPromptedBiometricForSession = false,
+                        activeBannerAlert = bufferedAlert ?: it.activeBannerAlert
                     )
                 }
             }
             is PinVerifyOutcome.WrongPin -> {
                 _uiState.update {
                     it.copy(
+                        lockAuthMode = LockAuthMode.PIN_FALLBACK,
                         lockErrorMessage = "PIN salah. Sisa percobaan: ${outcome.remainingAttempts}x sebelum jeda 30 detik."
                     )
                 }
@@ -888,6 +1338,7 @@ class AturDuitViewModel(
             is PinVerifyOutcome.LockedOut -> {
                 _uiState.update {
                     it.copy(
+                        lockAuthMode = LockAuthMode.PIN_FALLBACK,
                         lockoutRemainingSeconds = outcome.remainingSeconds,
                         lockErrorMessage = null
                     )
@@ -897,21 +1348,51 @@ class AturDuitViewModel(
     }
 
     fun unlockWithBiometric() {
+        val state = _uiState.value
+        if (!state.appLockState.isLocked || !state.appLockState.canUseBiometricUnlock) return
+        val sessionId = state.lockSessionId
+        _uiState.update {
+            it.copy(
+                hasAutoPromptedBiometricForSession = true,
+                lockAuthMode = LockAuthMode.BIOMETRIC_FIRST,
+                lockErrorMessage = null
+            )
+        }
+        launchBiometricUnlock(sessionId)
+    }
+
+    private fun launchBiometricUnlock(sessionId: Long) {
         appLockService.unlockWithBiometric(
             onUnlocked = {
+                if (_uiState.value.lockSessionId != sessionId) return@unlockWithBiometric
                 lastUserInteractionMillis = System.currentTimeMillis()
+                val bufferedAlert = pendingLockedBannerAlert
+                pendingLockedBannerAlert = null
                 _uiState.update {
                     it.copy(
                         appLockState = it.appLockState.copy(isLocked = false, failedAttempts = 0),
                         lockErrorMessage = null,
-                        lockoutRemainingSeconds = 0
+                        lockoutRemainingSeconds = 0,
+                        hasAutoPromptedBiometricForSession = false,
+                        activeBannerAlert = bufferedAlert ?: it.activeBannerAlert
+                    )
+                }
+            },
+            onCancelled = {
+                if (_uiState.value.lockSessionId != sessionId) return@unlockWithBiometric
+                _uiState.update {
+                    it.copy(
+                        lockAuthMode = LockAuthMode.PIN_FALLBACK,
+                        lockErrorMessage = null
                     )
                 }
             },
             onUnavailableOrFailed = { msg ->
+                if (_uiState.value.lockSessionId != sessionId) return@unlockWithBiometric
                 _uiState.update {
                     it.copy(
                         appLockState = it.appLockState.copy(biometricStatusMessage = msg),
+                        lockAuthMode = LockAuthMode.PIN_FALLBACK,
                         lockErrorMessage = msg
                     )
                 }
@@ -946,6 +1427,7 @@ class AturDuitViewModel(
         }
         return when (val outcome = appLockService.disableWithPin(pin)) {
             is PinVerifyOutcome.Success -> {
+                pendingLockedBannerAlert = null
                 _uiState.update {
                     it.copy(
                         appLockState = appLockService.loadInitialState().copy(isLocked = false),
@@ -1047,7 +1529,10 @@ class AturDuitViewModel(
             reminders = state.reminders,
             lastReminderCheckMillis = System.currentTimeMillis(),
             dailyExpenses = state.dailyExpenses,
-            expenseCategories = state.expenseCategories
+            expenseCategories = state.expenseCategories,
+            dailyNotes = state.dailyNotes,
+            recurringTemplates = state.recurringTemplates,
+            dailyCashCloses = state.dailyCashCloses
         )
     }
 
@@ -1056,12 +1541,40 @@ class AturDuitViewModel(
     }
 
     fun importBackupJson(jsonContent: String) {
-        viewModelScope.launch {
+        launchSingleFlightTransaction {
             try {
                 val imported = AllocationEngine.fullBackupFromJson(jsonContent)
                 repository.importFullBackup(imported)
+                notificationService.clearSentHistory()
                 notificationService.rescheduleAll()
-                _uiState.update { it.copy(lastAllocationResult = null) }
+                pendingLockedBannerAlert = null
+                val today = AllocationEngine.todayIso()
+                val currentMonth = AllocationEngine.currentMonthIso()
+                val currentWeek = AllocationEngine.weekRangeForDate(today).first
+                _uiState.update {
+                    it.copy(
+                        selectedDateIso = today,
+                        selectedMonthIso = currentMonth,
+                        selectedWeekStartIso = currentWeek,
+                        selectedExpenseMonthIso = currentMonth,
+                        lastAllocationResult = null,
+                        lastAllocationDateIso = null,
+                        pendingAllocationScroll = false,
+                        activeBannerAlert = null,
+                        missedRemindersOnLaunch = emptyList(),
+                        reminderFilterType = null,
+                        expenseTypeFilter = null,
+                        expenseSourceFilterId = null,
+                        expenseCategoryFilterId = null,
+                        noteSearchQuery = "",
+                        selectedNoteCategoryFilter = null,
+                        aiAdviceState = AiAdviceUiState.Idle,
+                        aiQuickExpenseInputText = "",
+                        aiQuickExpenseImageUri = null,
+                        aiQuickExpenseState = AiQuickExpenseState.Idle,
+                        reminderCheckNowMillis = System.currentTimeMillis()
+                    )
+                }
                 emitMessage("Data cadangan (termasuk pengingat) berhasil dipulihkan!")
             } catch (_: Exception) {
                 emitMessage("Gagal mengimpor file. Pastikan file JSON berasal dari aplikasi ini.")
@@ -1070,18 +1583,36 @@ class AturDuitViewModel(
     }
 
     fun resetAllData() {
-        viewModelScope.launch {
+        launchSingleFlightTransaction {
             repository.resetToDefault()
             notificationService.clearSentHistory()
             notificationService.rescheduleAll()
+            pendingLockedBannerAlert = null
+            val today = AllocationEngine.todayIso()
+            val currentMonth = AllocationEngine.currentMonthIso()
+            val currentWeek = AllocationEngine.weekRangeForDate(today).first
             _uiState.update {
                 it.copy(
+                    selectedDateIso = today,
+                    selectedMonthIso = currentMonth,
+                    selectedWeekStartIso = currentWeek,
+                    selectedExpenseMonthIso = currentMonth,
                     lastAllocationResult = null,
+                    lastAllocationDateIso = null,
+                    pendingAllocationScroll = false,
                     incomeInput = "",
                     builtInTestResults = emptyList(),
                     activeBannerAlert = null,
                     missedRemindersOnLaunch = emptyList(),
-                    aiAdviceState = AiAdviceUiState.Idle
+                    reminderFilterType = null,
+                    expenseTypeFilter = null,
+                    expenseSourceFilterId = null,
+                    expenseCategoryFilterId = null,
+                    aiAdviceState = AiAdviceUiState.Idle,
+                    aiQuickExpenseInputText = "",
+                    aiQuickExpenseImageUri = null,
+                    aiQuickExpenseState = AiQuickExpenseState.Idle,
+                    reminderCheckNowMillis = System.currentTimeMillis()
                 )
             }
             emitMessage("Data berhasil direset ke kondisi awal.")
@@ -1100,24 +1631,285 @@ class AturDuitViewModel(
                 _uiState.update { it.copy(aiAdviceState = AiAdviceUiState.Success(advice)) }
             } catch (e: TimeoutCancellationException) {
                 Log.e(AI_TAG, "AI advice generation timed out", e)
+                val info = AiErrorFormatter.format(
+                    error = e,
+                    activeConfig = _uiState.value.aiConfig,
+                    secretToMask = aiConfigStorage.loadCustomApiKey()
+                )
                 _uiState.update {
                     it.copy(
                         aiAdviceState = AiAdviceUiState.Error(
-                            "Permintaan saran AI melebihi batas waktu 60 detik. Periksa koneksi lalu coba lagi."
+                            message = info.userMessage,
+                            technicalDetail = info.technicalDetail
                         )
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(AI_TAG, "Firebase AI advice generation failed", e)
+                val secret = aiConfigStorage.loadCustomApiKey()
+                Log.e(AI_TAG, "AI advice generation failed: ${AiErrorFormatter.sanitizeSecret(e.message.orEmpty(), secret)}")
+                val info = AiErrorFormatter.format(
+                    error = e,
+                    activeConfig = _uiState.value.aiConfig,
+                    secretToMask = secret
+                )
                 _uiState.update {
                     it.copy(
                         aiAdviceState = AiAdviceUiState.Error(
-                            e.localizedMessage ?: "Gagal memuat saran keuangan AI."
+                            message = info.userMessage,
+                            technicalDetail = info.technicalDetail
                         )
                     )
                 }
+            }
+        }
+    }
+
+    // ==================== AI QUICK EXPENSE (TEXT / RECEIPT) ====================
+
+    fun updateAiQuickExpenseText(text: String) {
+        onUserInteraction()
+        _uiState.update { it.copy(aiQuickExpenseInputText = text.take(1000)) }
+    }
+
+    fun setAiQuickExpenseImageUri(uriString: String?) {
+        onUserInteraction()
+        _uiState.update { it.copy(aiQuickExpenseImageUri = uriString) }
+    }
+
+    fun clearAiQuickExpenseInput() {
+        onUserInteraction()
+        _uiState.update {
+            it.copy(
+                aiQuickExpenseInputText = "",
+                aiQuickExpenseImageUri = null,
+                aiQuickExpenseState = AiQuickExpenseState.Idle
+            )
+        }
+    }
+
+    fun analyzeQuickExpense(receiptBitmap: Bitmap?) {
+        onUserInteraction()
+        val state = _uiState.value
+        if (state.aiQuickExpenseState is AiQuickExpenseState.Analyzing) return
+        val text = state.aiQuickExpenseInputText.trim()
+        if (text.isEmpty() && receiptBitmap == null) {
+            emitMessage("Tulis catatan pengeluaran atau pilih foto struk terlebih dahulu.")
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(aiQuickExpenseState = AiQuickExpenseState.Analyzing) }
+            try {
+                val result = aiQuickExpenseProvider.extractExpenses(
+                    userText = text,
+                    receiptBitmap = receiptBitmap,
+                    categories = _uiState.value.expenseCategories,
+                    todayIso = AllocationEngine.todayIso()
+                )
+                if (result.items.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            aiQuickExpenseState = AiQuickExpenseState.Error(
+                                result.summaryNote.ifBlank {
+                                    "Tidak ada item pengeluaran yang terbaca. Coba perjelas teks atau gunakan foto struk yang lebih terang."
+                                }
+                            )
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            aiQuickExpenseState = AiQuickExpenseState.ReviewReady(
+                                summaryNote = result.summaryNote,
+                                drafts = result.items,
+                                usedImage = receiptBitmap != null
+                            )
+                        )
+                    }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e("AiQuickExpenseVm", "AI quick expense parsing timed out", e)
+                val info = AiErrorFormatter.format(
+                    error = e,
+                    activeConfig = _uiState.value.aiConfig,
+                    secretToMask = aiConfigStorage.loadCustomApiKey()
+                )
+                _uiState.update {
+                    it.copy(
+                        aiQuickExpenseState = AiQuickExpenseState.Error(
+                            message = info.userMessage,
+                            technicalDetail = info.technicalDetail
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val secret = aiConfigStorage.loadCustomApiKey()
+                Log.e("AiQuickExpenseVm", "AI quick expense parsing failed: ${AiErrorFormatter.sanitizeSecret(e.message.orEmpty(), secret)}")
+                val info = AiErrorFormatter.format(
+                    error = e,
+                    activeConfig = _uiState.value.aiConfig,
+                    secretToMask = secret
+                )
+                _uiState.update {
+                    it.copy(
+                        aiQuickExpenseState = AiQuickExpenseState.Error(
+                            message = info.userMessage,
+                            technicalDetail = info.technicalDetail
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleAiDraftSelected(draftId: String) {
+        onUserInteraction()
+        _uiState.update { state ->
+            val current = state.aiQuickExpenseState as? AiQuickExpenseState.ReviewReady ?: return@update state
+            val updated = current.drafts.map { item ->
+                if (item.id == draftId && !item.isSaved) {
+                    item.copy(isSelected = !item.isSelected)
+                } else {
+                    item
+                }
+            }
+            state.copy(aiQuickExpenseState = current.copy(drafts = updated))
+        }
+    }
+
+    fun updateAiDraft(
+        draftId: String,
+        nama: String,
+        nominal: Long,
+        jenis: DailyExpenseType,
+        kategoriId: String,
+        tanggalIso: String,
+        catatan: String,
+        cashSourcePosId: String?
+    ): String? {
+        val cleanName = nama.trim()
+        if (cleanName.isEmpty()) return "Nama item wajib diisi."
+        if (nominal <= 0L) return "Nominal harus lebih dari Rp 0."
+        val safeJenis = if (jenis == DailyExpenseType.POS) DailyExpenseType.PRIBADI else jenis
+        val cleanDate = tanggalIso.ifBlank { AllocationEngine.todayIso() }
+        val cleanKategori = kategoriId.ifBlank { DailyExpenseEngine.CAT_LAINNYA_ID }
+
+        _uiState.update { state ->
+            val current = state.aiQuickExpenseState as? AiQuickExpenseState.ReviewReady ?: return@update state
+            val updated = current.drafts.map { item ->
+                if (item.id == draftId && !item.isSaved) {
+                    item.copy(
+                        nama = cleanName,
+                        nominal = nominal,
+                        jenis = safeJenis,
+                        kategoriId = cleanKategori,
+                        tanggalIso = cleanDate,
+                        catatan = catatan.trim(),
+                        cashSourcePosId = cashSourcePosId?.takeIf { it.isNotBlank() }
+                    )
+                } else {
+                    item
+                }
+            }
+            state.copy(aiQuickExpenseState = current.copy(drafts = updated))
+        }
+        return null
+    }
+
+    fun removeAiDraft(draftId: String) {
+        onUserInteraction()
+        _uiState.update { state ->
+            val current = state.aiQuickExpenseState as? AiQuickExpenseState.ReviewReady ?: return@update state
+            val remaining = current.drafts.filterNot { it.id == draftId }
+            if (remaining.isEmpty()) {
+                state.copy(aiQuickExpenseState = AiQuickExpenseState.Idle)
+            } else {
+                state.copy(aiQuickExpenseState = current.copy(drafts = remaining))
+            }
+        }
+    }
+
+    fun confirmSingleAiDraft(draftId: String) {
+        onUserInteraction()
+        val review = _uiState.value.aiQuickExpenseState as? AiQuickExpenseState.ReviewReady ?: return
+        val draft = review.drafts.find { it.id == draftId && !it.isSaved } ?: return
+        if (draft.nama.isBlank() || draft.nominal <= 0L) {
+            emitMessage("Lengkapi nama dan nominal item terlebih dahulu.")
+            return
+        }
+        launchSingleFlightTransaction {
+            val outcome = repository.recordConfirmedAiExpenses(
+                listOf(
+                    ConfirmedAiExpenseInput(
+                        nama = draft.nama,
+                        nominal = draft.nominal,
+                        jenis = draft.jenis,
+                        kategoriId = draft.kategoriId,
+                        tanggalIso = draft.tanggalIso,
+                        catatan = draft.catatan,
+                        cashSourcePosId = draft.cashSourcePosId
+                    )
+                )
+            )
+            if (outcome.savedCount > 0) {
+                _uiState.update { state ->
+                    val current = state.aiQuickExpenseState as? AiQuickExpenseState.ReviewReady ?: return@update state
+                    val updated = current.drafts.map { item ->
+                        if (item.id == draftId) item.copy(isSaved = true, isSelected = false) else item
+                    }
+                    state.copy(aiQuickExpenseState = current.copy(drafts = updated))
+                }
+                val suffix = if (outcome.deductedTotal > 0L) {
+                    " & saldo terpotong ${AllocationEngine.formatRupiah(outcome.deductedTotal)}."
+                } else {
+                    "."
+                }
+                emitMessage("\"${draft.nama}\" berhasil disimpan$suffix")
+            }
+        }
+    }
+
+    fun confirmSelectedAiDrafts() {
+        onUserInteraction()
+        val review = _uiState.value.aiQuickExpenseState as? AiQuickExpenseState.ReviewReady ?: return
+        val toSave = review.drafts.filter { it.isSelected && !it.isSaved && it.nama.isNotBlank() && it.nominal > 0L }
+        if (toSave.isEmpty()) {
+            emitMessage("Pilih minimal 1 draf yang belum disimpan.")
+            return
+        }
+        val savedIds = toSave.map { it.id }.toSet()
+        launchSingleFlightTransaction {
+            val outcome = repository.recordConfirmedAiExpenses(
+                toSave.map { draft ->
+                    ConfirmedAiExpenseInput(
+                        nama = draft.nama,
+                        nominal = draft.nominal,
+                        jenis = draft.jenis,
+                        kategoriId = draft.kategoriId,
+                        tanggalIso = draft.tanggalIso,
+                        catatan = draft.catatan,
+                        cashSourcePosId = draft.cashSourcePosId
+                    )
+                }
+            )
+            if (outcome.savedCount > 0) {
+                _uiState.update { state ->
+                    val current = state.aiQuickExpenseState as? AiQuickExpenseState.ReviewReady ?: return@update state
+                    val updated = current.drafts.map { item ->
+                        if (item.id in savedIds) item.copy(isSaved = true, isSelected = false) else item
+                    }
+                    state.copy(aiQuickExpenseState = current.copy(drafts = updated))
+                }
+                val suffix = if (outcome.deductedTotal > 0L) {
+                    " (termasuk potong saldo ${AllocationEngine.formatRupiah(outcome.deductedTotal)})"
+                } else {
+                    ""
+                }
+                emitMessage("${outcome.savedCount} pengeluaran berhasil dikonfirmasi$suffix.")
             }
         }
     }
@@ -1139,6 +1931,416 @@ class AturDuitViewModel(
         _uiState.update { it.copy(builtInTestResults = results) }
     }
 
+    fun setThemeMode(mode: ThemeMode) {
+        onUserInteraction()
+        themePreferenceStorage.saveThemeMode(mode)
+        _uiState.update { it.copy(themeMode = mode) }
+    }
+
+    fun setAiConnectionMode(mode: AiConnectionMode) {
+        onUserInteraction()
+        aiConfigStorage.saveConnectionMode(mode)
+        val refreshed = aiConfigStorage.loadConfig()
+        _uiState.update {
+            it.copy(
+                aiConfig = refreshed,
+                aiAdviceState = if (it.aiAdviceState is AiAdviceUiState.Error) AiAdviceUiState.Idle else it.aiAdviceState,
+                aiQuickExpenseState = if (it.aiQuickExpenseState is AiQuickExpenseState.Error) AiQuickExpenseState.Idle else it.aiQuickExpenseState
+            )
+        }
+        emitMessage("Sumber AI diubah ke ${mode.label}.")
+    }
+
+    fun saveCustomAiApiKey(rawKey: String): String? {
+        onUserInteraction()
+        val clean = rawKey.trim()
+        if (clean.length < 10) {
+            return "Masukkan API Key Gemini yang valid (minimal 10 karakter)."
+        }
+        aiConfigStorage.saveCustomApiKey(clean)
+        aiConfigStorage.saveConnectionMode(AiConnectionMode.CUSTOM_API_KEY)
+        val refreshed = aiConfigStorage.loadConfig()
+        _uiState.update {
+            it.copy(
+                aiConfig = refreshed,
+                aiAdviceState = if (it.aiAdviceState is AiAdviceUiState.Error) AiAdviceUiState.Idle else it.aiAdviceState,
+                aiQuickExpenseState = if (it.aiQuickExpenseState is AiQuickExpenseState.Error) AiQuickExpenseState.Idle else it.aiQuickExpenseState
+            )
+        }
+        emitMessage("API Key Gemini pribadi tersimpan (${refreshed.maskedApiKey}).")
+        return null
+    }
+
+    fun clearCustomAiApiKey() {
+        onUserInteraction()
+        aiConfigStorage.clearCustomApiKey()
+        val refreshed = aiConfigStorage.loadConfig()
+        _uiState.update {
+            it.copy(
+                aiConfig = refreshed,
+                aiAdviceState = if (it.aiAdviceState is AiAdviceUiState.Error) AiAdviceUiState.Idle else it.aiAdviceState,
+                aiQuickExpenseState = if (it.aiQuickExpenseState is AiQuickExpenseState.Error) AiQuickExpenseState.Idle else it.aiQuickExpenseState
+            )
+        }
+        emitMessage("API Key pribadi dihapus. Kembali menggunakan Firebase AI Logic bawaan.")
+    }
+
+    fun setAiModelSelection(preset: AiModelPreset, customModelId: String) {
+        onUserInteraction()
+        val cleanCustom = customModelId.trim()
+        if (preset == AiModelPreset.CUSTOM_MODEL && cleanCustom.isEmpty()) {
+            emitMessage("Ketik ID model Gemini kustom terlebih dahulu.")
+            return
+        }
+        aiConfigStorage.saveModelSelection(preset, cleanCustom)
+        val refreshed = aiConfigStorage.loadConfig()
+        _uiState.update {
+            it.copy(
+                aiConfig = refreshed,
+                aiAdviceState = if (it.aiAdviceState is AiAdviceUiState.Error) AiAdviceUiState.Idle else it.aiAdviceState,
+                aiQuickExpenseState = if (it.aiQuickExpenseState is AiQuickExpenseState.Error) AiQuickExpenseState.Idle else it.aiQuickExpenseState
+            )
+        }
+        emitMessage("Model AI aktif: ${refreshed.resolvedModelId()}.")
+    }
+
+    // ==================== CATATAN HARIAN (NOTEPAD) ====================
+
+    fun setNoteSearchQuery(query: String) {
+        onUserInteraction()
+        _uiState.update { it.copy(noteSearchQuery = query.take(80)) }
+    }
+
+    fun setNoteCategoryFilter(category: NoteCategory?) {
+        onUserInteraction()
+        _uiState.update { it.copy(selectedNoteCategoryFilter = category) }
+    }
+
+    fun saveDailyNote(
+        editId: String?,
+        title: String,
+        content: String,
+        noteDateIso: String,
+        category: NoteCategory,
+        checklistItems: List<NoteChecklistItem>,
+        isPinned: Boolean
+    ): String? {
+        onUserInteraction()
+        val cleanTitle = title.trim().take(120)
+        val cleanContent = content.trim().take(4000)
+        val cleanChecklist = checklistItems
+            .mapNotNull { item ->
+                val txt = item.text.trim().take(200)
+                if (txt.isEmpty()) null else item.copy(
+                    id = item.id.ifBlank { "chk-${UUID.randomUUID()}" },
+                    text = txt
+                )
+            }
+        if (cleanTitle.isEmpty() && cleanContent.isEmpty() && cleanChecklist.isEmpty()) {
+            return "Isi judul, catatan, atau minimal satu item daftar terlebih dahulu."
+        }
+        val now = System.currentTimeMillis()
+        val existing = editId?.let { id -> _uiState.value.dailyNotes.find { it.id == id } }
+        val resolvedTitle = cleanTitle.ifEmpty {
+            cleanContent.lineSequence().firstOrNull()?.take(50)
+                ?: cleanChecklist.firstOrNull()?.text?.take(50)
+                ?: "Catatan Harian"
+        }
+        val cleanDate = noteDateIso.trim().ifEmpty { AllocationEngine.todayIso() }
+        val note = DailyNote(
+            id = existing?.id ?: "note-${UUID.randomUUID()}",
+            title = resolvedTitle,
+            content = cleanContent,
+            noteDateIso = cleanDate,
+            category = category,
+            checklistItems = cleanChecklist,
+            isPinned = isPinned,
+            createdAtMillis = existing?.createdAtMillis ?: now,
+            updatedAtMillis = now
+        )
+        viewModelScope.launch {
+            repository.upsertDailyNote(note)
+            emitMessage(if (existing == null) "Catatan harian tersimpan." else "Catatan harian diperbarui.")
+        }
+        return null
+    }
+
+    fun toggleDailyNotePin(noteId: String) {
+        onUserInteraction()
+        viewModelScope.launch {
+            val pinnedNow = repository.toggleDailyNotePin(noteId)
+            if (pinnedNow != null) {
+                emitMessage(if (pinnedNow) "Catatan disematkan di atas." else "Sematkan catatan dilepas.")
+            }
+        }
+    }
+
+    fun toggleDailyNoteChecklistItem(noteId: String, itemId: String) {
+        onUserInteraction()
+        viewModelScope.launch {
+            repository.toggleDailyNoteChecklistItem(noteId, itemId)
+        }
+    }
+
+    fun deleteDailyNote(noteId: String) {
+        onUserInteraction()
+        viewModelScope.launch {
+            repository.deleteDailyNote(noteId)
+            emitMessage("Catatan harian dihapus.")
+        }
+    }
+
+    fun sendNoteToQuickExpenseAi(note: DailyNote) {
+        onUserInteraction()
+        val bridgeText = DailyNoteEngine.buildQuickExpenseBridgeText(note)
+        if (bridgeText.isBlank()) {
+            emitMessage("Catatan kosong, tidak ada teks untuk dikirim ke Input Cepat AI.")
+            return
+        }
+        _uiState.update { state ->
+            val currentDest = state.currentDestination
+            val nextHistory = if (currentDest == AppDestination.QuickExpenseAi) {
+                state.navigationHistory
+            } else {
+                state.navigationHistory + currentDest
+            }
+            state.copy(
+                aiQuickExpenseInputText = bridgeText,
+                aiQuickExpenseImageUri = null,
+                aiQuickExpenseState = AiQuickExpenseState.Idle,
+                currentDestination = AppDestination.QuickExpenseAi,
+                navigationHistory = nextHistory,
+                isSidebarOpen = false
+            )
+        }
+    }
+
+    // ==================== TEMPLATE RUTIN & TUTUP KAS HARIAN ====================
+
+    fun saveRecurringTemplate(
+        editId: String?,
+        name: String,
+        defaultAmount: Long,
+        flowType: RecurringFlowType,
+        expenseType: DailyExpenseType,
+        kategoriId: String,
+        frequency: RecurringFrequency,
+        note: String
+    ): String? {
+        onUserInteraction()
+        val cleanName = name.trim().take(80)
+        if (cleanName.isEmpty()) return "Nama template rutin wajib diisi."
+        if (defaultAmount <= 0L) return "Masukkan nominal bawaan lebih dari Rp 0."
+
+        val now = System.currentTimeMillis()
+        val existing = editId?.let { id -> _uiState.value.recurringTemplates.find { it.id == id } }
+        val safeExpenseType = if (expenseType == DailyExpenseType.POS) DailyExpenseType.PRIBADI else expenseType
+        val template = RecurringTemplate(
+            id = existing?.id ?: "tpl-${UUID.randomUUID()}",
+            name = cleanName,
+            defaultAmount = defaultAmount,
+            flowType = flowType,
+            expenseType = safeExpenseType,
+            kategoriId = kategoriId.ifBlank { DailyExpenseEngine.CAT_LAINNYA_ID },
+            frequency = frequency,
+            note = note.trim().take(200),
+            lastUsedDateIso = existing?.lastUsedDateIso,
+            createdAtMillis = existing?.createdAtMillis ?: now,
+            updatedAtMillis = now
+        )
+        viewModelScope.launch {
+            repository.upsertRecurringTemplate(template)
+            emitMessage(if (existing == null) "Template rutin disimpan." else "Template rutin diperbarui.")
+        }
+        return null
+    }
+
+    fun deleteRecurringTemplate(templateId: String) {
+        onUserInteraction()
+        viewModelScope.launch {
+            repository.deleteRecurringTemplate(templateId)
+            emitMessage("Template rutin dihapus.")
+        }
+    }
+
+    fun recordIncomeFromTemplate(
+        templateId: String,
+        amount: Long,
+        dateIso: String
+    ): String? {
+        onUserInteraction()
+        if (amount <= 0L) return "Masukkan nominal pemasukan lebih dari Rp 0."
+        val targetDate = dateIso.ifBlank { AllocationEngine.todayIso() }
+        launchSingleFlightTransaction {
+            val result = repository.recordIncome(targetDate, amount)
+            repository.markRecurringTemplateUsed(templateId, targetDate)
+            _uiState.update {
+                it.copy(
+                    lastAllocationResult = result,
+                    lastAllocationDateIso = targetDate
+                )
+            }
+            emitMessage("Pemasukan rutin ${AllocationEngine.formatRupiah(amount)} dicatat & dibagi.")
+        }
+        return null
+    }
+
+    fun saveDailyCashClose(
+        dateIso: String,
+        openingCash: Long,
+        actualCash: Long,
+        note: String
+    ): String? {
+        onUserInteraction()
+        if (openingCash < 0L || actualCash < 0L) {
+            return "Nominal kas tidak valid."
+        }
+        val state = _uiState.value
+        val cleanDate = dateIso.ifBlank { AllocationEngine.todayIso() }
+        val summary = RecurringAndCashCloseEngine.calculateCashCloseSummary(
+            dateIso = cleanDate,
+            history = state.snapshot.history,
+            dailyExpenses = state.dailyExpenses,
+            openingCash = openingCash,
+            savedClose = state.dailyCashCloses.find { it.dateIso == cleanDate }
+        )
+        val record = RecurringAndCashCloseEngine.buildCashCloseRecord(
+            summary = summary,
+            actualCash = actualCash,
+            note = note
+        )
+        viewModelScope.launch {
+            repository.saveDailyCashClose(record)
+            val statusText = when {
+                record.discrepancy == 0L -> "Tutup kas cocok pas!"
+                record.discrepancy > 0L -> "Tutup kas tersimpan (lebih ${AllocationEngine.formatRupiah(record.discrepancy)})."
+                else -> "Tutup kas tersimpan (kurang ${AllocationEngine.formatRupiah(-record.discrepancy)})."
+            }
+            emitMessage(statusText)
+        }
+        return null
+    }
+
+    fun deleteDailyCashClose(dateIso: String) {
+        onUserInteraction()
+        viewModelScope.launch {
+            repository.deleteDailyCashClose(dateIso)
+            emitMessage("Catatan tutup kas dihapus.")
+        }
+    }
+
+    fun openDailyCashClose(dateIso: String = AllocationEngine.todayIso()) {
+        onUserInteraction()
+        _uiState.update {
+            it.copy(
+                isSidebarOpen = false,
+                activeCashCloseDateIso = dateIso.ifBlank { AllocationEngine.todayIso() }
+            )
+        }
+    }
+
+    fun dismissDailyCashClose() {
+        onUserInteraction()
+        _uiState.update { it.copy(activeCashCloseDateIso = null) }
+    }
+
+    // ==================== PENCARIAN GLOBAL & EKSPOR LAPORAN ====================
+
+    fun openGlobalSearch() {
+        onUserInteraction()
+        navigateToSidebar(AppDestination.GlobalSearch)
+    }
+
+    fun setGlobalSearchQuery(query: String) {
+        onUserInteraction()
+        _uiState.update { it.copy(globalSearchQuery = query.take(80)) }
+    }
+
+    fun setGlobalSearchKindFilter(kind: GlobalSearchKind?) {
+        onUserInteraction()
+        _uiState.update { it.copy(globalSearchKindFilter = kind) }
+    }
+
+    fun openGlobalSearchResult(result: GlobalSearchResult) {
+        onUserInteraction()
+        when (result.kind) {
+            GlobalSearchKind.INCOME -> {
+                val monthIso = result.dateIso.take(7)
+                _uiState.update {
+                    it.copy(
+                        selectedReportSegment = ReportSegment.History,
+                        reportPeriodMode = if (monthIso.length == 7) ReportPeriodMode.MONTH else ReportPeriodMode.ALL,
+                        selectedMonthIso = if (monthIso.length == 7) monthIso else it.selectedMonthIso
+                    )
+                }
+                selectTab(AppTab.Reports)
+            }
+            GlobalSearchKind.EXPENSE -> {
+                val monthIso = result.dateIso.take(7)
+                _uiState.update {
+                    it.copy(
+                        selectedExpenseMonthIso = if (monthIso.length == 7) monthIso else it.selectedExpenseMonthIso,
+                        expenseTypeFilter = null,
+                        expenseSourceFilterId = null,
+                        expenseCategoryFilterId = null
+                    )
+                }
+                selectTab(AppTab.Expenses)
+            }
+            GlobalSearchKind.NOTE -> {
+                _uiState.update {
+                    it.copy(
+                        noteSearchQuery = result.title.take(60),
+                        selectedNoteCategoryFilter = null
+                    )
+                }
+                navigateToSidebar(AppDestination.DailyNotes)
+            }
+            GlobalSearchKind.REMINDER -> {
+                val debtType = ReminderType.entries.find { it.key == result.secondaryId }
+                if (debtType != null && debtType.isDebtOrReceivable) {
+                    openDebtsAndReceivables(debtType)
+                } else {
+                    setReminderFilter(null)
+                    selectTab(AppTab.Tasks)
+                }
+            }
+            GlobalSearchKind.CASH_CLOSE -> {
+                val monthIso = result.dateIso.take(7)
+                _uiState.update {
+                    it.copy(
+                        selectedReportSegment = ReportSegment.Summary,
+                        reportPeriodMode = if (monthIso.length == 7) ReportPeriodMode.MONTH else ReportPeriodMode.ALL,
+                        selectedMonthIso = if (monthIso.length == 7) monthIso else it.selectedMonthIso
+                    )
+                }
+                selectTab(AppTab.Reports)
+                openDailyCashClose(result.dateIso)
+            }
+        }
+    }
+
+    fun buildActivePeriodReportText(): String {
+        val state = _uiState.value
+        return ReportAnalyticsAndSearchEngine.buildPeriodReportText(
+            snapshot = state.snapshot,
+            dailyExpenses = state.dailyExpenses,
+            categories = state.expenseCategories,
+            cashCloses = state.dailyCashCloses,
+            reportRange = state.activeReportDateRange
+        )
+    }
+
+    fun buildSuggestedReportFilename(extension: String): String {
+        val range = _uiState.value.activeReportDateRange
+        val slug = range.displayLabel
+            .lowercase()
+            .replace(Regex("[^a-z0-9]+"), "-")
+            .trim('-')
+            .ifBlank { AllocationEngine.todayIso() }
+        return "laporan-atur-duit-$slug.$extension"
+    }
+
     fun notifyMessage(message: String) {
         emitMessage(message)
     }
@@ -1153,7 +2355,10 @@ class AturDuitViewModel(
         private val repository: AturDuitRepository,
         private val notificationService: NotificationService,
         private val appLockService: AppLockService,
-        private val financialAdviceProvider: FinancialAdviceProvider = FirebaseFinancialAdviceService()
+        private val aiConfigStorage: AiConfigStorage = InMemoryAiConfigStorage(),
+        private val financialAdviceProvider: FinancialAdviceProvider = FirebaseFinancialAdviceService(aiConfigStorage),
+        private val aiQuickExpenseProvider: AiQuickExpenseProvider = FirebaseAiQuickExpenseService(aiConfigStorage),
+        private val themePreferenceStorage: ThemePreferenceStorage = InMemoryThemePreferenceStorage()
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1162,7 +2367,10 @@ class AturDuitViewModel(
                     repository = repository,
                     notificationService = notificationService,
                     appLockService = appLockService,
-                    financialAdviceProvider = financialAdviceProvider
+                    aiConfigStorage = aiConfigStorage,
+                    financialAdviceProvider = financialAdviceProvider,
+                    aiQuickExpenseProvider = aiQuickExpenseProvider,
+                    themePreferenceStorage = themePreferenceStorage
                 ) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

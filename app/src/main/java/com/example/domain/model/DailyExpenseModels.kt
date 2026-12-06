@@ -18,17 +18,52 @@ enum class DailyExpenseType(val key: String, val label: String, val badgeLabel: 
     }
 }
 
+enum class CategoryLimitPeriod(val key: String, val label: String) {
+    NONE("none", "Tanpa batas"),
+    DAILY("daily", "Harian"),
+    MONTHLY("monthly", "Bulanan");
+
+    companion object {
+        fun fromKey(raw: String?): CategoryLimitPeriod {
+            return entries.find { it.key.equals(raw?.trim(), ignoreCase = true) } ?: NONE
+        }
+    }
+}
+
+enum class CategoryLimitAlertTone {
+    SAFE,
+    WARNING,
+    EXCEEDED
+}
+
 /**
  * Kategori pengeluaran harian.
  * Kategori bawaan memiliki [bawaan] = true.
  * Kategori sistem "Pembayaran Pos" memiliki [isSystemPos] = true, tidak bisa diubah/dihapus,
  * dan tidak tampil pada pilihan input manual.
+ * Dapat menyimpan batas pengeluaran opsional ([limitAmount] per [limitPeriod]).
  */
 data class ExpenseCategory(
     val id: String,
     val nama: String,
     val bawaan: Boolean,
-    val isSystemPos: Boolean = false
+    val isSystemPos: Boolean = false,
+    val limitAmount: Long? = null,
+    val limitPeriod: CategoryLimitPeriod = CategoryLimitPeriod.NONE
+) {
+    val hasActiveLimit: Boolean
+        get() = !isSystemPos && limitPeriod != CategoryLimitPeriod.NONE && (limitAmount ?: 0L) > 0L
+}
+
+data class CategoryBudgetStatus(
+    val category: ExpenseCategory,
+    val limitAmount: Long,
+    val period: CategoryLimitPeriod,
+    val referenceLabel: String,
+    val spentAmount: Long,
+    val remainingAmount: Long,
+    val progressPercent: Double,
+    val tone: CategoryLimitAlertTone
 )
 
 /**
@@ -72,6 +107,17 @@ data class CategoryBreakdownItem(
     val percent: Double
 )
 
+data class ExpenseSourceOption(
+    val sourceId: String,
+    val sourceName: String
+)
+
+data class SourceBreakdownItem(
+    val sourceId: String,
+    val sourceName: String,
+    val totalAmount: Long
+)
+
 data class DailyExpenseMonthSummary(
     val monthIso: String,
     val totalAmount: Long,
@@ -82,4 +128,20 @@ data class DailyExpenseMonthSummary(
     val averagePerActiveDay: Long,
     val categoryBreakdown: List<CategoryBreakdownItem>,
     val monthlyJajanCollected: Long
+)
+
+/**
+ * Ringkasan Arus Kas Bersih & Laba Usaha untuk periode tertentu:
+ * menyatukan pendapatan tercatat, belanja operasional/jualan, pengeluaran pribadi, dan pemakaian saldo pos.
+ */
+data class NetCashflowSummary(
+    val totalIncome: Long,
+    val jualanTotal: Long,
+    val pribadiTotal: Long,
+    val posUsageTotal: Long,
+    val netBusinessProfit: Long,
+    val totalOutflow: Long,
+    val netCashflow: Long,
+    val businessMarginPercent: Double?,
+    val netCashflowPercent: Double?
 )

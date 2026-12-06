@@ -1,9 +1,11 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,9 +15,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -114,7 +116,7 @@ fun ExpenseList(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.ReceiptLong,
+                    imageVector = Icons.AutoMirrored.Rounded.ReceiptLong,
                     contentDescription = "Belum ada catatan pengeluaran",
                     tint = sem.mutedText,
                     modifier = Modifier.size(44.dp)
@@ -126,7 +128,7 @@ fun ExpenseList(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Gunakan tombol \"+ Pengeluaran\" di Beranda untuk mencatat pengeluaran harianmu.",
+                    text = "Tekan tombol \"+ Pengeluaran\" untuk mencatat pengeluaran harianmu.",
                     style = MaterialTheme.typography.bodySmall,
                     color = sem.mutedText,
                     textAlign = TextAlign.Center
@@ -141,17 +143,31 @@ fun ExpenseList(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         dayGroups.forEach { group ->
-            SectionCard(modifier = Modifier.testTag("expense_day_group_${group.tanggal}")) {
+            SectionCard(
+                contentPadding = PaddingValues(0.dp),
+                modifier = Modifier.testTag("expense_day_group_${group.tanggal}")
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = AllocationEngine.formatFriendlyDate(group.tanggal),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = AllocationEngine.formatFriendlyDate(group.tanggal),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "${group.items.size} catatan",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = sem.mutedText
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
                     MoneyText(
                         text = AllocationEngine.formatRupiah(group.totalHari),
                         color = MaterialTheme.colorScheme.primary,
@@ -159,8 +175,10 @@ fun ExpenseList(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-                HorizontalDivider(color = sem.cardBorder.copy(alpha = 0.7f))
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = sem.cardBorder.copy(alpha = 0.65f)
+                )
 
                 group.items.forEachIndexed { idx, item ->
                     ExpenseListItemRow(
@@ -170,7 +188,11 @@ fun ExpenseList(
                         onDelete = { pendingDelete = item }
                     )
                     if (idx < group.items.lastIndex) {
-                        HorizontalDivider(color = sem.cardBorder.copy(alpha = 0.45f))
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            thickness = 0.5.dp,
+                            color = sem.cardBorder.copy(alpha = 0.5f)
+                        )
                     }
                 }
             }
@@ -192,7 +214,7 @@ private fun ExpenseListItemRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 10.dp)
+            .padding(start = 16.dp, end = 4.dp, top = 11.dp, bottom = 11.dp)
             .testTag("daily_expense_item_${record.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -314,7 +336,7 @@ private fun ExpenseTypeBadge(jenis: DailyExpenseType) {
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = bg,
-        border = BorderStroke(1.dp, border)
+        border = BorderStroke(0.5.dp, border.copy(alpha = 0.55f))
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),

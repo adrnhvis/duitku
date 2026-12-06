@@ -61,6 +61,7 @@ import com.example.domain.model.ReportDateRange
 import com.example.domain.model.ReportPeriodMode
 import com.example.ui.theme.LocalSemanticColors
 import java.util.Locale
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToLong
 
@@ -338,9 +339,13 @@ private fun ExpenseBarChartCanvas(
                             val slotW = slotWidthDp.toPx()
                             val gap = slotGapDp.toPx()
                             val step = slotW + gap
-                            val idx = ((offset.x - padL) / step).toInt()
-                            if (idx in points.indices) {
-                                onSelectPoint(points[idx].key)
+                            val relX = offset.x - padL
+                            if (relX >= 0f) {
+                                val idx = floor(relX / step).toInt()
+                                val inSlotX = relX - idx * step
+                                if (idx in points.indices && inSlotX <= slotW) {
+                                    onSelectPoint(points[idx].key)
+                                }
                             }
                         }
                     }

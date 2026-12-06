@@ -1,6 +1,9 @@
 package com.example
 
+import com.example.domain.AllocationEngine
 import com.example.domain.ReminderEngine
+import com.example.domain.model.DebtGroup
+import com.example.domain.model.DebtPaymentCashMode
 import com.example.domain.model.ReminderGroup
 import com.example.domain.model.ReminderItem
 import com.example.domain.model.ReminderOffset
@@ -127,4 +130,108 @@ class ReminderEngineTest {
         )
         assertEquals(2, ReminderEngine.countUrgentReminders(items, now))
     }
+
+    @Test
+    fun `tasks and debts isolate urgent counts and group properly`() {
+        val now = ReminderEngine.parseDueDateTimeMillis("2026-11-28", "12:00")!!
+        val items = listOf(
+            ReminderItem("t1", ReminderType.TUGAS, "Tugas Telat", tanggalJatuhTempo = "2026-11-28", jam = "10:00", status = ReminderStatus.BELUM),
+            ReminderItem("t2", ReminderType.DEADLINE, "Deadline Hari Ini", tanggalJatuhTempo = "2026-11-28", jam = "16:00", status = ReminderStatus.BELUM),
+            ReminderItem("t3", ReminderType.TUGAS, "Tugas Selesai", tanggalJatuhTempo = "2026-11-28", jam = "09:00", status = ReminderStatus.SELESAI),
+            ReminderItem("d1", ReminderType.HUTANG_SAYA, "Hutang Telat", tanggalJatuhTempo = "2026-11-27", jam = "09:00", namaOrang = "Andi", nominalTotal = 100_000L),
+            ReminderItem("d2", ReminderType.HUTANG_SAYA, "Hutang Besok", tanggalJatuhTempo = "2026-11-29", jam = "09:00", namaOrang = "Budi", nominalTotal = 50_000L),
+            ReminderItem("d3", ReminderType.HUTANG_SAYA, "Hutang Lunas", tanggalJatuhTempo = "2026-11-20", jam = "09:00", namaOrang = "Citra", nominalTotal = 50_000L, status = ReminderStatus.SELESAI),
+            ReminderItem("p1", ReminderType.PIUTANG, "Piutang Hari Ini", tanggalJatuhTempo = "2026-11-28", jam = "18:00", namaOrang = "Dedi", nominalTotal = 75_000L)
+        )
+
+        assertEquals(2, ReminderEngine.countUrgentTasks(items, now))
+        assertEquals(2, ReminderEngine.countUrgentDebtsAndReceivables(items, now))
+
+        val groupedTasks = ReminderEngine.groupTasks(items, null, now)
+        assertEquals(1, groupedTasks[ReminderGroup.TERLAMBAT]?.size)
+        assertEquals(1, groupedTasks[ReminderGroup.HARI_INI]?.size)
+        assertEquals(1, groupedTasks[ReminderGroup.SELESAI]?.size)
+
+        val groupedHutang = ReminderEngine.groupDebtsAndReceivables(items, ReminderType.HUTANG_SAYA, now)
+        assertEquals(1, groupedHutang[DebtGroup.TERLAMBAT]?.size)
+        assertEquals(1, groupedHutang[DebtGroup.MENDATANG]?.size)
+        assertEquals(1, groupedHutang[DebtGroup.LUNAS]?.size)
+    }
+
+    @Test
+    fun `suggestDefaultDebtPaymentOption picks safe funded source for Hutang and income allocation for Piutang`() {
+        val base = AllocationEngine.createDefaultSnapshot()
+        val hutang = ReminderItem(
+            id = "h1",
+            jenis = ReminderType.HUTANG_SAYA,
+            judul = "Hutang Warung",
+            tanggalJatuhTempo = "2026-12-05",
+            jam = "10:00",
+            namaOrang = "Bu Sari",
+            nominalTotal = 20_000L
+        )
+        val piutang = hutang.copy(id = "p1", jenis = ReminderType.PIUTANG, judul = "Piutang Andi")
+
+        // Piutang selalu default ke ALLOCATE_INCOME
+        val piutangDefault = ReminderEngine.suggestDefaultDebtPaymentOption(
+            reminder = piutang,
+            positions = base.positions,
+            bufferBalance = 0L,
+            jajanBalance = 0L
+        )
+        assertEquals(DebtPaymentCashMode.ALLOCATE_INCOME, piutangDefault.mode)
+
+        // Jika semua saldo kosong -> default ke RECORD_ONLY agar tidak langsung memicu peringatan minus
+        val emptyDefault = ReminderEngine.suggestDefaultDebtPaymentOption(
+            reminder = hutang,
+            positions = base.positions,
+            bufferBalance = 0L,
+            jajanBalance = 0L
+        )
+        assertEquals(DebtPaymentCashMode.RECORD_ONLY, emptyDefault.mode)
+
+        // Jika Penyangga cukup -> prioritaskan Penyangga dibanding Pos Kewajiban prioritas 1
+        val fundedPositions = base.positions.map {
+            if (it.id == "pos-1") it.copy(balance = 50_000L) else it
+        }
+        val bufferDefault = ReminderEngine.suggestDefaultDebtPaymentOption(
+            reminder = hutang,
+            positions = fundedPositions,
+            bufferBalance = 25_000L,
+            jajanBalance = 30_000L
+        )
+        assertEquals(DebtPaymentCashMode.DEDUCT_POS, bufferDefault.mode)
+        assertEquals(AllocationEngine.BUFFER_POS_ID, bufferDefault.targetPosId)
+
+        // Jika Penyangga kecil (5rb) dan Jajan cukup (25rb), pilih Jajan yang cukup menutup sisa 20rb
+        val jajanDefault = ReminderEngine.suggestDefaultDebtPaymentOption(
+            reminder = hutang,
+            positions = fundedPositions,
+            bufferBalance = 5_000L,
+            jajanBalance = 25_000L
+        )
+        assertEquals(DebtPaymentCashMode.DEDUCT_POS, jajanDefault.mode)
+        assertEquals(AllocationEngine.JAJAN_POS_ID, jajanDefault.targetPosId)
+    }
+
+    @Test
+    fun `applyInstallmentPayment ignores non-positive amounts and parseDueDateTimeMillis rejects invalid inputs`() {
+        val hutang = ReminderItem(
+            id = "rem-guard",
+            jenis = ReminderType.HUTANG_SAYA,
+            judul = "Cicilan",
+            tanggalJatuhTempo = "2026-12-05",
+            jam = "09:00",
+            nominalTotal = 100_000L
+        )
+        val unchanged = ReminderEngine.applyInstallmentPayment(hutang, -5_000L, "2026-12-03", "p0")
+        assertEquals(0, unchanged.riwayatPembayaran.size)
+        assertEquals(100_000L, unchanged.sisa)
+
+        assertEquals(null, ReminderEngine.parseDueDateTimeMillis("2026-02-30", "09:00"))
+        assertEquals(null, ReminderEngine.parseDueDateTimeMillis("bad-date", "09:00"))
+        assertTrue(!ReminderEngine.isValidTimeHm("25:00"))
+        assertTrue(ReminderEngine.isValidTimeHm("09:30"))
+    }
 }
+

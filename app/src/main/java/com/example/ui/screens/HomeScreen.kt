@@ -1,11 +1,24 @@
 package com.example.ui.screens
 
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,19 +32,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Calculate
+import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -48,31 +58,46 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.AllocationEngine
 import com.example.domain.DailyExpenseEngine
+import com.example.domain.RecurringAndCashCloseEngine
 import com.example.domain.model.AllocationResult
 import com.example.domain.model.DailyExpenseType
 import com.example.domain.model.DailyHistoryEntry
 import com.example.domain.model.DailyIncomeGroup
-import com.example.ui.components.AiFinancialAdviceCard
+import com.example.ui.components.AnimatedMoneyText
+import com.example.ui.components.DailyCashCloseSheet
 import com.example.ui.components.ExpenseSheet
+import com.example.ui.components.HomeQuickSpeedDialFab
 import com.example.ui.components.IsoDatePickerDialog
 import com.example.ui.components.MoneyInput
 import com.example.ui.components.MoneyText
 import com.example.ui.components.SectionCard
-import com.example.ui.components.StatTile
 import com.example.ui.components.appScreenContentPadding
 import com.example.ui.components.rememberReducedMotion
 import com.example.ui.theme.LocalSemanticColors
+import com.example.ui.theme.MotionTokens
 import com.example.ui.viewmodel.AturDuitUiState
 
+/**
+ * Halaman Beranda minimalis & ekstra lega:
+ * Fokus penuh pada Status Hari Ini (termasuk ringkasan singkat Penyangga & Kurang Pos),
+ * Input Pendapatan Harian, serta Hasil Pembagian Pos.
+ * Akses cepat ke Pengeluaran, Input AI, Tutup Kas, dan Catatan tersedia di FAB Aksi Cepat.
+ */
 @Composable
 fun HomeScreen(
     uiState: AturDuitUiState,
@@ -80,7 +105,7 @@ fun HomeScreen(
     onIncomeInputChange: (String) -> Unit,
     onDivideNowClick: () -> Unit,
     onCoverFromBufferClick: () -> Unit,
-    onOpenTodayExpenses: () -> Unit = {},
+    onAllocationScrollHandled: () -> Unit = {},
     onSaveDailyExpense: (
         editId: String?,
         nama: String,
@@ -88,17 +113,25 @@ fun HomeScreen(
         jenis: DailyExpenseType,
         kategoriId: String,
         tanggal: String,
-        catatan: String
-    ) -> String? = { _, _, _, _, _, _, _ -> null },
-    onRequestAiAdvice: () -> Unit = {},
+        catatan: String,
+        fromTemplateId: String?
+    ) -> String? = { _, _, _, _, _, _, _, _ -> null },
+    onOpenQuickExpenseAi: () -> Unit = {},
+    onOpenDailyNotes: () -> Unit = {},
+    onSaveDailyCashClose: (dateIso: String, openingCash: Long, actualCash: Long, note: String) -> String? = { _, _, _, _ -> null },
+    onDeleteDailyCashClose: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val sem = LocalSemanticColors.current
+    val view = LocalView.current
     val focusManager = LocalFocusManager.current
     val listState = rememberLazyListState()
     val isReducedMotion = rememberReducedMotion()
+
     var showDatePicker by remember { mutableStateOf(false) }
     var showExpenseSheet by remember { mutableStateOf(false) }
+    var showCashCloseSheet by remember { mutableStateOf(false) }
+    var isQuickMenuOpen by remember { mutableStateOf(false) }
 
     val todayIso = AllocationEngine.todayIso()
     val todayEntries = remember(uiState.snapshot.history, todayIso) {
@@ -107,14 +140,20 @@ fun HomeScreen(
     val todayManualExpenseTotal = remember(uiState.dailyExpenses, todayIso) {
         DailyExpenseEngine.todayManualExpenseTotal(uiState.dailyExpenses, todayIso)
     }
+    val selectedDateJualanTotal = remember(uiState.dailyExpenses, uiState.selectedDateIso) {
+        DailyExpenseEngine.dateJualanExpenseTotal(uiState.dailyExpenses, uiState.selectedDateIso)
+    }
+    var lastGrossBeforeNetDeduction by remember(uiState.selectedDateIso, selectedDateJualanTotal) {
+        mutableStateOf<Long?>(null)
+    }
 
-    // Gulir otomatis ke kartu hasil pembagian setiap kali selesai menekan "Bagi Sekarang"
-    LaunchedEffect(uiState.lastAllocationResult) {
-        if (uiState.lastAllocationResult != null) {
+    LaunchedEffect(uiState.pendingAllocationScroll) {
+        if (uiState.pendingAllocationScroll) {
+            onAllocationScrollHandled()
             if (isReducedMotion) {
-                listState.scrollToItem(4)
+                listState.scrollToItem(2)
             } else {
-                listState.animateScrollToItem(4)
+                listState.animateScrollToItem(2)
             }
         }
     }
@@ -130,6 +169,24 @@ fun HomeScreen(
         )
     }
 
+    val todaySavedCashClose = remember(uiState.dailyCashCloses, todayIso) {
+        uiState.dailyCashCloses.find { it.dateIso == todayIso }
+    }
+    val todayCashCloseSummary = remember(
+        todayIso,
+        uiState.snapshot.history,
+        uiState.dailyExpenses,
+        todaySavedCashClose
+    ) {
+        RecurringAndCashCloseEngine.calculateCashCloseSummary(
+            dateIso = todayIso,
+            history = uiState.snapshot.history,
+            dailyExpenses = uiState.dailyExpenses,
+            openingCash = todaySavedCashClose?.openingCash ?: 0L,
+            savedClose = todaySavedCashClose
+        )
+    }
+
     if (showExpenseSheet) {
         ExpenseSheet(
             editingRecord = null,
@@ -137,7 +194,16 @@ fun HomeScreen(
             existingRecords = uiState.dailyExpenses,
             onDismiss = { showExpenseSheet = false },
             onSave = { editId, nama, nominal, jenis, kategoriId, tanggal, catatan ->
-                val err = onSaveDailyExpense(editId, nama, nominal, jenis, kategoriId, tanggal, catatan)
+                val err = onSaveDailyExpense(
+                    editId,
+                    nama,
+                    nominal,
+                    jenis,
+                    kategoriId,
+                    tanggal,
+                    catatan,
+                    null
+                )
                 if (err == null) {
                     showExpenseSheet = false
                 }
@@ -146,363 +212,620 @@ fun HomeScreen(
         )
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = modifier.fillMaxSize(),
-        contentPadding = appScreenContentPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        // 1. Kartu status hari ini (besar) — dihitung dari total pendapatan hari ini
-        item(key = "home_today_status") {
-            TodayStatusCard(
-                todayEntries = todayEntries,
-                totalTarget = uiState.snapshot.totalTarget
-            )
-        }
+    if (showCashCloseSheet) {
+        DailyCashCloseSheet(
+            dateIso = todayIso,
+            recordedIncome = todayCashCloseSummary.recordedIncome,
+            personalExpense = todayCashCloseSummary.personalExpense,
+            jualanExpense = todayCashCloseSummary.jualanExpense,
+            existingClose = todaySavedCashClose,
+            onDismiss = { showCashCloseSheet = false },
+            onSave = onSaveDailyCashClose,
+            onDelete = onDeleteDailyCashClose
+        )
+    }
 
-        // 2. Dua kartu kecil sejajar: Dana Penyangga & Kurang yang Belum Ditutup
-        item(key = "home_quick_summary") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                StatTile(
-                    label = "Dana Penyangga",
-                    helperText = "cadangan untuk hari sepi",
-                    value = AllocationEngine.formatRupiah(uiState.snapshot.bufferBalance),
-                    valueColor = if (uiState.snapshot.bufferBalance > 0L) {
-                        sem.success
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("home_buffer_tile")
-                )
-                StatTile(
-                    label = "Kurang yang Belum Ditutup",
-                    value = AllocationEngine.formatRupiah(uiState.totalShortfall),
-                    valueColor = if (uiState.totalShortfall > 0L) {
-                        sem.danger
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("home_shortfall_tile")
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = appScreenContentPadding(),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
+            // 1. Hero Status Hari Ini + Pill Singkat Penyangga & Kurang Pos
+            item(key = "home_today_status") {
+                TodayStatusCard(
+                    todayEntries = todayEntries,
+                    totalTarget = uiState.snapshot.totalTarget,
+                    bufferBalance = uiState.snapshot.bufferBalance,
+                    totalShortfall = uiState.totalShortfall
                 )
             }
-        }
 
-        // 3. Kartu input pendapatan
-        item(key = "home_input_card") {
-            SectionCard {
-                Text(
-                    text = "Pendapatan hari ini",
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-
-                MoneyInput(
-                    valueDigits = uiState.incomeInput,
-                    onValueDigitsChange = onIncomeInputChange,
-                    isLarge = true,
-                    imeAction = ImeAction.Done,
-                    onDone = {
-                        focusManager.clearFocus()
-                        onDivideNowClick()
-                    },
-                    modifier = Modifier.testTag("income_amount_input")
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Text(
-                    text = "Target hari ini ${AllocationEngine.formatRupiah(uiState.snapshot.totalTarget)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = sem.mutedText,
-                    modifier = Modifier.testTag("home_target_hint")
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.CalendarToday,
-                            contentDescription = null,
-                            tint = sem.mutedText,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = AllocationEngine.formatFriendlyDate(uiState.selectedDateIso),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.testTag("selected_date_label")
-                        )
-                    }
-                    TextButton(
-                        onClick = { showDatePicker = true },
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("income_date_picker_button"),
-                        contentPadding = PaddingValues(horizontal = 12.dp)
-                    ) {
-                        Text(
-                            text = "Ubah tanggal",
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Button(
-                    onClick = {
-                        focusManager.clearFocus()
-                        onDivideNowClick()
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .testTag("divide_now_button"),
-                    shape = MaterialTheme.shapes.medium
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Calculate,
-                        contentDescription = null,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
+            // 2. Kartu Input Pendapatan
+            item(key = "home_input_card") {
+                SectionCard {
                     Text(
-                        text = "Bagi Sekarang",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                }
-            }
-        }
-
-        // 3b. Input cepat Catatan Pengeluaran Harian & ringkasan pengeluaran hari ini (Pribadi + Jualan)
-        item(key = "home_daily_expense_quick") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilledTonalButton(
-                    onClick = {
-                        focusManager.clearFocus()
-                        showExpenseSheet = true
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 50.dp)
-                        .testTag("home_add_expense_button"),
-                    shape = MaterialTheme.shapes.medium
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Pengeluaran",
-                        style = MaterialTheme.typography.titleSmall,
+                        text = "Pendapatan hari ini",
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
-                }
+                    Spacer(modifier = Modifier.height(14.dp))
 
-                Surface(
-                    onClick = onOpenTodayExpenses,
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, sem.cardBorder),
-                    tonalElevation = 1.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .testTag("home_today_expense_card")
-                ) {
+                    MoneyInput(
+                        valueDigits = uiState.incomeInput,
+                        onValueDigitsChange = { next ->
+                            lastGrossBeforeNetDeduction = null
+                            onIncomeInputChange(next)
+                        },
+                        isLarge = true,
+                        imeAction = ImeAction.Done,
+                        onDone = {
+                            focusManager.clearFocus()
+                            if (!uiState.isProcessingTransaction) {
+                                onDivideNowClick()
+                            }
+                        },
+                        modifier = Modifier.testTag("income_amount_input")
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    val quickAdditions = remember {
+                        listOf(
+                            "+10rb" to 10_000L,
+                            "+20rb" to 20_000L,
+                            "+50rb" to 50_000L,
+                            "+100rb" to 100_000L
+                        )
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        quickAdditions.forEach { (label, delta) ->
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(role = Role.Button) {
+                                        runCatching {
+                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        }
+                                        lastGrossBeforeNetDeduction = null
+                                        val base = uiState.incomeInput.toLongOrNull() ?: 0L
+                                        val next = (base + delta).coerceAtMost(999_999_999_999L)
+                                        onIncomeInputChange(next.toString())
+                                    }
+                                    .testTag("quick_add_${delta}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (uiState.incomeInput.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(role = Role.Button) {
+                                        lastGrossBeforeNetDeduction = null
+                                        onIncomeInputChange("")
+                                    }
+                                    .testTag("quick_clear_income"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "Hapus",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = sem.mutedText
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Text(
+                        text = "Target hari ini ${AllocationEngine.formatRupiah(uiState.snapshot.totalTarget)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = sem.mutedText,
+                        modifier = Modifier.testTag("home_target_hint")
+                    )
+
+                    if (selectedDateJualanTotal > 0L) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        val enteredAmount = uiState.incomeInput.toLongOrNull() ?: 0L
+                        val expectedNetIfApplied = lastGrossBeforeNetDeduction?.let { gross ->
+                            (gross - selectedDateJualanTotal).coerceAtLeast(0L)
+                        }
+                        val isNetApplied = expectedNetIfApplied != null && enteredAmount == expectedNetIfApplied && enteredAmount > 0L
+                        val previewNetProfit = enteredAmount - selectedDateJualanTotal
+
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            border = BorderStroke(1.dp, sem.cardBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("home_jualan_deduction_helper")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Modal jualan ${AllocationEngine.formatFriendlyDate(uiState.selectedDateIso)}: ${AllocationEngine.formatRupiah(selectedDateJualanTotal)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    when {
+                                        isNetApplied -> {
+                                            Text(
+                                                text = "Nominal sudah dipotong modal (dari omzet ${AllocationEngine.formatRupiah(lastGrossBeforeNetDeduction ?: 0L)})",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = sem.success
+                                            )
+                                        }
+                                        enteredAmount > 0L && previewNetProfit > 0L -> {
+                                            Text(
+                                                text = "Laba bersih: ${AllocationEngine.formatRupiah(previewNetProfit)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = sem.success,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                        enteredAmount > 0L -> {
+                                            Text(
+                                                text = "Belum menutup modal (kurang ${AllocationEngine.formatRupiah(-previewNetProfit)})",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = sem.warning,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
+                                if (isNetApplied) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    TextButton(
+                                        onClick = {
+                                            lastGrossBeforeNetDeduction?.let { gross ->
+                                                onIncomeInputChange(gross.toString())
+                                            }
+                                            lastGrossBeforeNetDeduction = null
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("restore_gross_income_button"),
+                                        contentPadding = PaddingValues(horizontal = 10.dp)
+                                    ) {
+                                        Text("Omzet", style = MaterialTheme.typography.labelLarge)
+                                    }
+                                } else if (enteredAmount > 0L && previewNetProfit > 0L) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    TextButton(
+                                        onClick = {
+                                            lastGrossBeforeNetDeduction = enteredAmount
+                                            onIncomeInputChange(previewNetProfit.toString())
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("apply_net_profit_button"),
+                                        contentPadding = PaddingValues(horizontal = 10.dp)
+                                    ) {
+                                        Text(
+                                            text = "Pakai Laba",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
-                                imageVector = Icons.Rounded.ReceiptLong,
+                                imageVector = Icons.Rounded.CalendarToday,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
+                                tint = sem.mutedText,
+                                modifier = Modifier.size(18.dp)
                             )
-                            Spacer(modifier = Modifier.width(10.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Pengeluaran hari ini:",
+                                text = AllocationEngine.formatFriendlyDate(uiState.selectedDateIso),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = sem.mutedText
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.testTag("selected_date_label")
                             )
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            MoneyText(
-                                text = AllocationEngine.formatRupiah(todayManualExpenseTotal),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 15.sp
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                contentDescription = "Buka daftar pengeluaran",
-                                tint = sem.mutedText,
-                                modifier = Modifier.size(20.dp)
+                        TextButton(
+                            onClick = { showDatePicker = true },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("income_date_picker_button"),
+                            contentPadding = PaddingValues(horizontal = 12.dp)
+                        ) {
+                            Text(
+                                text = "Ubah tanggal",
+                                style = MaterialTheme.typography.labelLarge
                             )
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Button(
+                        onClick = {
+                            runCatching {
+                                view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                            }
+                            focusManager.clearFocus()
+                            onDivideNowClick()
+                        },
+                        enabled = !uiState.isProcessingTransaction,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .testTag("divide_now_button"),
+                        shape = MaterialTheme.shapes.medium
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Calculate,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Bagi Sekarang",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
                 }
+            }
+
+            // 3. Hasil Pembagian (muncul setelah pengguna membagi pendapatan)
+            item(key = "home_result_card") {
+                val result = uiState.lastAllocationResult
+                AnimatedVisibility(
+                    visible = result != null,
+                    enter = if (isReducedMotion) {
+                        fadeIn(tween(0))
+                    } else {
+                        fadeIn(tween(220)) + expandVertically(tween(240))
+                    }
+                ) {
+                    if (result != null) {
+                        AllocationResultCard(
+                            result = result,
+                            dateIso = uiState.lastAllocationDateIso,
+                            canCoverFromBuffer = uiState.totalShortfall > 0L && uiState.snapshot.bufferBalance > 0L,
+                            isProcessing = uiState.isProcessingTransaction,
+                            onCoverFromBufferClick = onCoverFromBufferClick
+                        )
+                    }
+                }
+            }
+
+            // Ruang aman agar konten terbawah tidak tertutup FAB Aksi Cepat
+            item(key = "home_bottom_spacer") {
+                Spacer(modifier = Modifier.height(76.dp))
             }
         }
 
-        // 4. Hasil pembagian muncul langsung di bawah tombol setelah ditekan
-        item(key = "home_result_card") {
-            val result = uiState.lastAllocationResult
-            AnimatedVisibility(
-                visible = result != null,
-                enter = if (isReducedMotion) {
-                    fadeIn(tween(0))
-                } else {
-                    fadeIn(tween(220)) + expandVertically(tween(240))
-                }
-            ) {
-                if (result != null) {
-                    AllocationResultCard(
-                        result = result,
-                        dateIso = uiState.lastAllocationDateIso,
-                        canCoverFromBuffer = uiState.totalShortfall > 0L && uiState.snapshot.bufferBalance > 0L,
-                        onCoverFromBufferClick = onCoverFromBufferClick
-                    )
-                }
-            }
-        }
-
-        // 5. Kartu Saran Keuangan Harian AI berbasis data pengeluaran di Room database
-        item(key = "home_ai_advice_card") {
-            AiFinancialAdviceCard(
-                adviceState = uiState.aiAdviceState,
-                expenseCount = uiState.snapshot.expenses.size,
-                onRequestAdvice = onRequestAiAdvice
-            )
-        }
+        HomeQuickSpeedDialFab(
+            expanded = isQuickMenuOpen,
+            todayExpenseTotal = todayManualExpenseTotal,
+            todayCashClose = todaySavedCashClose,
+            onToggleExpanded = {
+                focusManager.clearFocus()
+                isQuickMenuOpen = !isQuickMenuOpen
+            },
+            onDismiss = { isQuickMenuOpen = false },
+            onAddExpense = { showExpenseSheet = true },
+            onOpenQuickAi = onOpenQuickExpenseAi,
+            onOpenCashClose = { showCashCloseSheet = true },
+            onOpenDailyNotes = onOpenDailyNotes
+        )
     }
 }
 
 @Composable
 private fun TodayStatusCard(
     todayEntries: List<DailyHistoryEntry>,
-    totalTarget: Long
+    totalTarget: Long,
+    bufferBalance: Long,
+    totalShortfall: Long
 ) {
-    val sem = LocalSemanticColors.current
     val todayGroup: DailyIncomeGroup? = remember(todayEntries, totalTarget) {
         AllocationEngine.groupHistoryByDate(todayEntries, totalTarget).firstOrNull()
     }
+    val isReducedMotion = rememberReducedMotion()
 
-    if (todayGroup == null) {
-        SectionCard(
-            modifier = Modifier.testTag("today_status_card")
-        ) {
-            Text(
-                text = "Status Hari Ini",
-                style = MaterialTheme.typography.bodySmall,
-                color = sem.mutedText,
-                fontWeight = FontWeight.Medium
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Belum dicatat hari ini",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "Catat pendapatan di bawah untuk membagi ke pos harian.",
-                style = MaterialTheme.typography.bodySmall,
-                color = sem.mutedText
-            )
-        }
-    } else {
-        val todayIncome = todayGroup.totalIncome
-        val shortAmount = todayGroup.totalShortage
-        val isEnough = todayGroup.isEnough
+    val heroBrush = when {
+        todayGroup == null -> Brush.linearGradient(
+            colors = listOf(Color(0xFF0F172A), Color(0xFF1E293B))
+        )
+        todayGroup.isEnough -> Brush.linearGradient(
+            colors = listOf(Color(0xFF0F2E22), Color(0xFF14532D))
+        )
+        else -> Brush.linearGradient(
+            colors = listOf(Color(0xFF7F1D1D), Color(0xFF991B1B))
+        )
+    }
+    val heroText = Color(0xFFF8FAFC)
+    val heroMuted = Color(0xFFF8FAFC).copy(alpha = 0.78f)
+    val shape = RoundedCornerShape(22.dp)
 
-        val bg = if (isEnough) sem.successContainer else sem.dangerContainer
-        val border = if (isEnough) sem.successBorder else sem.dangerBorder
-        val fg = if (isEnough) sem.onSuccessContainer else sem.onDangerContainer
-        val accent = if (isEnough) sem.success else sem.danger
-
-        SectionCard(
-            containerColor = bg,
-            borderColor = border,
-            modifier = Modifier.testTag("today_status_card")
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(
+                animationSpec = if (isReducedMotion) snap() else MotionTokens.springStandard()
+            )
+            .clip(shape)
+            .background(heroBrush)
+            .drawBehind {
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.08f),
+                    radius = size.maxDimension * 0.42f,
+                    center = Offset(size.width * 0.92f, size.height * 0.12f)
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.05f),
+                    radius = size.maxDimension * 0.25f,
+                    center = Offset(size.width * 0.10f, size.height * 0.95f)
+                )
+            }
+            .padding(20.dp)
+            .testTag("today_status_card")
+    ) {
+        Column {
+            if (todayGroup == null) {
+                Text(
+                    text = "STATUS HARI INI",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = heroMuted,
+                    letterSpacing = 1.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Belum dicatat hari ini",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = heroText
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Masukkan pendapatan di bawah untuk langsung membagi ke seluruh pos.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = heroMuted
+                )
+                Spacer(modifier = Modifier.height(14.dp))
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = if (isEnough) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
-                        contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(24.dp)
-                    )
                     Text(
-                        text = "Status Hari Ini",
+                        text = "Target harian",
                         style = MaterialTheme.typography.bodySmall,
-                        color = fg,
-                        fontWeight = FontWeight.SemiBold
+                        color = heroMuted
+                    )
+                    AnimatedMoneyText(
+                        amount = totalTarget,
+                        color = heroText,
+                        fontSize = 15.sp
                     )
                 }
-                if (todayGroup.entries.size > 1) {
+            } else {
+                val todayIncome = todayGroup.totalIncome
+                val shortAmount = todayGroup.totalShortage
+                val isEnough = todayGroup.isEnough
+                val rawRatio = if (totalTarget > 0L) {
+                    (todayIncome.toFloat() / totalTarget.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    1f
+                }
+                val animatedRatio by animateFloatAsState(
+                    targetValue = rawRatio,
+                    animationSpec = if (isReducedMotion) {
+                        snap()
+                    } else {
+                        tween(durationMillis = 450, easing = MotionTokens.EaseSmooth)
+                    },
+                    label = "today_target_ratio"
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isEnough) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = heroText,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "STATUS HARI INI",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = heroMuted,
+                            letterSpacing = 1.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (todayGroup.entries.size > 1) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.White.copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = "${todayGroup.entries.size} kali catat",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = heroText,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                val statusHeadline = if (isEnough) "Cukup" else "Kurang ${AllocationEngine.formatRupiah(shortAmount)}"
+                AnimatedContent(
+                    targetState = statusHeadline,
+                    transitionSpec = {
+                        if (isReducedMotion) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else {
+                            fadeIn(MotionTokens.tweenSmooth(200)) togetherWith fadeOut(MotionTokens.tweenExit(120))
+                        }
+                    },
+                    label = "today_status_headline"
+                ) { headline ->
                     Text(
-                        text = "${todayGroup.entries.size} kali catat",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = fg,
-                        fontWeight = FontWeight.SemiBold
+                        text = headline,
+                        style = MaterialTheme.typography.displaySmall,
+                        color = heroText
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                LinearProgressIndicator(
+                    progress = { animatedRatio },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                    color = Color.White,
+                    trackColor = Color.White.copy(alpha = 0.24f),
+                    strokeCap = StrokeCap.Round,
+                    gapSize = 0.dp,
+                    drawStopIndicator = {}
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Pendapatan hari ini",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = heroMuted
+                    )
+                    AnimatedMoneyText(
+                        amount = todayIncome,
+                        color = heroText,
+                        fontSize = 20.sp
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = if (isEnough) "Cukup" else "Kurang ${AllocationEngine.formatRupiah(shortAmount)}",
-                style = MaterialTheme.typography.headlineMedium,
-                color = accent,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(modifier = Modifier.height(6.dp))
+
+            Spacer(modifier = Modifier.height(14.dp))
+            HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
+            Spacer(modifier = Modifier.height(12.dp))
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "Pendapatan hari ini",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = fg
-                )
-                MoneyText(
-                    text = AllocationEngine.formatRupiah(todayIncome),
-                    color = fg,
-                    fontSize = 18.sp
-                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White.copy(alpha = 0.10f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("home_buffer_tile")
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                        Text(
+                            text = "Dana Penyangga",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = heroMuted
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        AnimatedMoneyText(
+                            amount = bufferBalance,
+                            color = heroText,
+                            fontSize = 14.sp
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (totalShortfall > 0L) {
+                        Color(0xFFEF4444).copy(alpha = 0.28f)
+                    } else {
+                        Color.White.copy(alpha = 0.10f)
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("home_shortfall_tile")
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                        Text(
+                            text = "Kurang Pos",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = heroMuted
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        AnimatedMoneyText(
+                            amount = totalShortfall,
+                            color = heroText,
+                            fontSize = 14.sp
+                        )
+                    }
+                }
             }
         }
     }
@@ -513,9 +836,11 @@ private fun AllocationResultCard(
     result: AllocationResult,
     dateIso: String?,
     canCoverFromBuffer: Boolean,
+    isProcessing: Boolean,
     onCoverFromBufferClick: () -> Unit
 ) {
     val sem = LocalSemanticColors.current
+    val isReducedMotion = rememberReducedMotion()
 
     val summarySentence = remember(result) {
         buildSummarySentence(result)
@@ -539,7 +864,7 @@ private fun AllocationResultCard(
                 )
             }
         }
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         Surface(
             shape = MaterialTheme.shapes.small,
@@ -558,15 +883,19 @@ private fun AllocationResultCard(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Daftar pos ringkas: nama, bar progres terisi/target, dan angka
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             result.rows.forEachIndexed { idx, row ->
                 val isShort = row.shortage > 0L
-                val progress = if (row.target > 0L) {
+                val rawProgress = if (row.target > 0L) {
                     (row.filled.toFloat() / row.target.toFloat()).coerceIn(0f, 1f)
                 } else {
                     1f
                 }
+                val progress by animateFloatAsState(
+                    targetValue = rawProgress,
+                    animationSpec = tween(durationMillis = if (isReducedMotion) 0 else 380),
+                    label = "alloc_row_progress_${row.posId}"
+                )
 
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -593,10 +922,13 @@ private fun AllocationResultCard(
                         progress = { progress },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(8.dp)
+                            .height(7.dp)
                             .clip(RoundedCornerShape(999.dp)),
                         color = if (isShort) sem.danger else sem.success,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        strokeCap = StrokeCap.Round,
+                        gapSize = 0.dp,
+                        drawStopIndicator = {}
                     )
                     if (isShort) {
                         Spacer(modifier = Modifier.height(4.dp))
@@ -621,6 +953,7 @@ private fun AllocationResultCard(
             Spacer(modifier = Modifier.height(16.dp))
             Button(
                 onClick = onCoverFromBufferClick,
+                enabled = !isProcessing,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)

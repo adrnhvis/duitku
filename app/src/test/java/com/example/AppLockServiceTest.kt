@@ -68,6 +68,7 @@ private class FakeAppLockStorage : AppLockStorage {
 private class FakeBiometricAdapter(
     var supported: Boolean = true,
     var shouldSucceed: Boolean = true,
+    var shouldCancel: Boolean = false,
     var errorMessage: String = AndroidBiometricPlatformAdapter.MSG_BIOMETRIC_UNAVAILABLE
 ) : BiometricPlatformAdapter {
     override fun isBiometricSupported(): Boolean = supported
@@ -76,12 +77,14 @@ private class FakeBiometricAdapter(
         title: String,
         subtitle: String,
         onSuccess: () -> Unit,
+        onCancelled: () -> Unit,
         onUnavailableOrError: (String) -> Unit
     ) {
-        if (!supported || !shouldSucceed) {
-            onUnavailableOrError(errorMessage)
-        } else {
-            onSuccess()
+        when {
+            !supported -> onUnavailableOrError(errorMessage)
+            shouldCancel -> onCancelled()
+            !shouldSucceed -> onUnavailableOrError(errorMessage)
+            else -> onSuccess()
         }
     }
 }
@@ -107,11 +110,21 @@ class AppLockServiceTest {
 
         assertTrue(service.enableWithPin("2580"))
         assertTrue(storage.isEnabled())
-        assertNotNull(storage.getPinSalt())
-        assertNotNull(storage.getPinHash())
-        assertNotEquals("2580", storage.getPinHash())
-        assertFalse(storage.getPinHash()!!.contains("2580"))
-        assertEquals(64, storage.getPinHash()!!.length) // SHA-256 hex length
+        val firstSalt = storage.getPinSalt()
+        val firstHash = storage.getPinHash()
+        assertNotNull(firstSalt)
+        assertNotNull(firstHash)
+        assertNotEquals("2580", firstHash)
+        assertEquals(64, firstHash!!.length) // SHA-256 hex length
+        assertTrue(firstHash.all { it in '0'..'9' || it in 'a'..'f' })
+        assertEquals(service.hashPin("2580", firstSalt!!), firstHash)
+
+        // Mengaktifkan ulang dengan PIN yang sama menghasilkan salt & hash berbeda
+        val secondStorage = FakeAppLockStorage()
+        val secondService = AppLockService(secondStorage, FakeBiometricAdapter())
+        assertTrue(secondService.enableWithPin("2580"))
+        assertNotEquals(firstSalt, secondStorage.getPinSalt())
+        assertNotEquals(firstHash, secondStorage.getPinHash())
 
         val initial = service.loadInitialState()
         assertTrue(initial.isEnabled)
@@ -232,5 +245,34 @@ class AppLockServiceTest {
         assertTrue(service.shouldLockAfterElapsed(5 * 60_000L, AutoLockTimeout.FIVE_MINUTES))
         assertFalse(service.shouldLockAfterElapsed(14 * 60_000L, AutoLockTimeout.FIFTEEN_MINUTES))
         assertTrue(service.shouldLockAfterElapsed(15 * 60_000L, AutoLockTimeout.FIFTEEN_MINUTES))
+        assertFalse(service.shouldLockAfterElapsed(-5_000L, AutoLockTimeout.ONE_MINUTE))
+        assertTrue(service.shouldLockAfterElapsed(-5_000L, AutoLockTimeout.ALWAYS))
+    }
+
+    @Test
+    fun `biometric cancel triggers onCancelled without unlocking or failing`() {
+        val storage = FakeAppLockStorage()
+        val bio = FakeBiometricAdapter(supported = true, shouldSucceed = true, shouldCancel = false)
+        val service = AppLockService(storage, bio)
+        service.enableWithPin("2468")
+        service.registerBiometric(
+            onRegistered = {},
+            onUnavailableOrFailed = {}
+        )
+
+        bio.shouldCancel = true
+        var unlocked = false
+        var cancelled = false
+        var errorMsg: String? = null
+        service.unlockWithBiometric(
+            onUnlocked = { unlocked = true },
+            onCancelled = { cancelled = true },
+            onUnavailableOrFailed = { errorMsg = it }
+        )
+
+        assertFalse(unlocked)
+        assertTrue(cancelled)
+        assertNull(errorMsg)
+        assertEquals(PinVerifyOutcome.Success, service.verifyPin("2468"))
     }
 }

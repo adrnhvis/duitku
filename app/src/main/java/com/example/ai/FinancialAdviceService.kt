@@ -1,13 +1,13 @@
 package com.example.ai
 
+import android.util.Log
 import com.example.domain.AllocationEngine
+import com.example.domain.DailyExpenseEngine
 import com.example.domain.model.AppDataSnapshot
+import com.example.domain.model.DailyExpenseRecord
+import com.example.domain.model.ExpenseCategory
 import com.example.domain.model.ExpenseEntry
-import com.google.firebase.Firebase
-import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.generationConfig
-import kotlinx.coroutines.withTimeout
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -60,13 +60,44 @@ object FinancialAdvicePromptBuilder {
 
     fun buildContextFromRoomSnapshot(
         snapshot: AppDataSnapshot,
-        todayIso: String = AllocationEngine.todayIso()
+        todayIso: String = AllocationEngine.todayIso(),
+        dailyExpenses: List<DailyExpenseRecord> = emptyList(),
+        expenseCategories: List<ExpenseCategory> = DailyExpenseEngine.defaultCategories()
     ): FinancialAdviceDataContext {
         val sevenDaysAgoIso = shiftDaysIso(todayIso, -6)
         val thirtyDaysAgoIso = shiftDaysIso(todayIso, -29)
 
-        val expenses7Days = snapshot.expenses.filter { it.dateIso >= sevenDaysAgoIso && it.dateIso <= todayIso }
-        val expenses30Days = snapshot.expenses.filter { it.dateIso >= thirtyDaysAgoIso && it.dateIso <= todayIso }
+        val categoryNameMap = expenseCategories.associate { it.id to it.nama }
+        val posExpenseIds = snapshot.expenses.map { it.id }.toSet()
+        val extraDailyAsEntries = dailyExpenses
+            .filter { it.linkedPosExpenseId == null || it.linkedPosExpenseId !in posExpenseIds }
+            .map { rec ->
+                val catName = categoryNameMap[rec.kategoriId] ?: "Lainnya"
+                val detailNote = buildString {
+                    append(rec.nama.trim())
+                    append(" [")
+                    append(rec.jenis.label)
+                    append("]")
+                    if (rec.catatan.isNotBlank()) {
+                        append(" — ")
+                        append(rec.catatan.trim())
+                    }
+                }
+                ExpenseEntry(
+                    id = rec.id,
+                    posId = rec.sumberPosId ?: rec.kategoriId,
+                    posName = catName,
+                    priority = 900,
+                    dateIso = rec.tanggal,
+                    amount = rec.nominal,
+                    note = detailNote,
+                    createdAtMillis = rec.waktuDicatat
+                )
+            }
+        val combinedExpenses = snapshot.expenses + extraDailyAsEntries
+
+        val expenses7Days = combinedExpenses.filter { it.dateIso >= sevenDaysAgoIso && it.dateIso <= todayIso }
+        val expenses30Days = combinedExpenses.filter { it.dateIso >= thirtyDaysAgoIso && it.dateIso <= todayIso }
         val history7Days = snapshot.history.filter { it.dateIso >= sevenDaysAgoIso && it.dateIso <= todayIso }
 
         val totalExpense7 = expenses7Days.sumOf { it.amount }
@@ -109,7 +140,7 @@ object FinancialAdvicePromptBuilder {
             enoughDays7Days = enoughDays7,
             recordedDays7Days = days7.size,
             topCategories30Days = topCategories,
-            recentExpenses = snapshot.expenses.sortedByDescending { it.createdAtMillis }.take(5)
+            recentExpenses = combinedExpenses.sortedByDescending { it.createdAtMillis }.take(5)
         )
     }
 
@@ -161,11 +192,7 @@ object FinancialAdvicePromptBuilder {
         jsonString: String,
         analyzedExpenseCount: Int
     ): PersonalizedFinancialAdvice {
-        val cleaned = jsonString.trim()
-            .removePrefix("```json")
-            .removePrefix("```")
-            .removeSuffix("```")
-            .trim()
+        val cleaned = AiModelRunner.extractJsonPayload(jsonString)
         val parsed = SimpleJsonParser(cleaned).parseObject()
         val headline = (parsed["headline"] as? String).orEmpty().trim()
         val focusTag = (parsed["focusTag"] as? String).orEmpty().trim()
@@ -353,7 +380,9 @@ object FinancialAdvicePromptBuilder {
     }
 }
 
-class FirebaseFinancialAdviceService : FinancialAdviceProvider {
+class FirebaseFinancialAdviceService(
+    private val aiConfigStorage: AiConfigStorage = InMemoryAiConfigStorage()
+) : FinancialAdviceProvider {
 
     private val adviceSchema = Schema.obj(
         properties = mapOf(
@@ -372,30 +401,64 @@ class FirebaseFinancialAdviceService : FinancialAdviceProvider {
         )
     )
 
-    private val model by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = adviceSchema
-            }
+    private val restAdviceSchema = RestSchemaNode.Obj(
+        properties = mapOf(
+            "headline" to RestSchemaNode.Str(description = "Ringkasan kondisi keuangan hari ini dalam 1 kalimat singkat."),
+            "focusTag" to RestSchemaNode.Str(description = "Label fokus singkat 2-3 kata seperti Hemat Pengeluaran atau Perkuat Penyangga."),
+            "tips" to RestSchemaNode.Arr(
+                items = RestSchemaNode.Obj(
+                    properties = mapOf(
+                        "title" to RestSchemaNode.Str(description = "Judul singkat tip harian."),
+                        "detail" to RestSchemaNode.Str(description = "Penjelasan praktis 1-2 kalimat yang merujuk ke data pengeluaran atau pos pengguna.")
+                    )
+                ),
+                description = "Tepat 3 saran atau tips keuangan harian yang dipersonalisasi."
+            ),
+            "nextAction" to RestSchemaNode.Str(description = "Satu langkah aksi prioritas yang bisa langsung dilakukan hari ini.")
         )
-    }
+    )
 
     override suspend fun generateDailyAdvice(
         context: FinancialAdviceDataContext
     ): PersonalizedFinancialAdvice {
         val prompt = FinancialAdvicePromptBuilder.buildPrompt(context)
-        val response = withTimeout(60_000L) {
-            model.generateContent(prompt)
+        val config = aiConfigStorage.loadConfig()
+
+        val jsonText = if (config.connectionMode == AiConnectionMode.CUSTOM_API_KEY) {
+            GeminiRestClient.generateJson(
+                apiKey = aiConfigStorage.loadCustomApiKey(),
+                modelId = config.resolvedModelId(),
+                prompt = prompt,
+                schema = restAdviceSchema,
+                maxOutputTokens = MAX_OUTPUT_TOKENS
+            )
+        } else {
+            AiModelRunner.generateFirebaseJsonStream(
+                preset = config.modelPreset,
+                schema = adviceSchema,
+                maxOutputTokens = MAX_OUTPUT_TOKENS
+            ) { activeModel ->
+                val buffer = StringBuilder()
+                activeModel.generateContentStream(prompt).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        buffer.append(delta)
+                    }
+                }
+                buffer.toString()
+            }
         }
-        val jsonText = response.text
-        if (jsonText.isNullOrBlank()) {
+
+        if (jsonText.isBlank()) {
             throw IllegalStateException("Model AI mengembalikan respons kosong.")
         }
         return FinancialAdvicePromptBuilder.parseStructuredAdviceJson(
             jsonString = jsonText,
             analyzedExpenseCount = context.expenseCount30Days
         )
+    }
+
+    companion object {
+        private const val MAX_OUTPUT_TOKENS = 4096
     }
 }

@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.TrendingDown
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -38,7 +39,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FormatListNumbered
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Savings
-import androidx.compose.material.icons.rounded.TrendingDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -128,8 +128,8 @@ private val onboardingSteps = listOf(
     ),
     OnboardingStepSpec(
         badge = "Langkah 3 dari 3",
-        title = "Pantau Pos, Laporan & Pengingat",
-        description = "Catat pemakaian uang di menu Pos, lihat grafik di Laporan, atur target lewat ikon Pengaturan, dan kelola pengingat secara terpisah.",
+        title = "Pantau Pos, Pengeluaran & Tugas",
+        description = "Catat pemakaian uang di menu Pos, pantau Pengeluaran & Tugas harian di bar bawah, serta buka Hutang & Piutang atau Pengaturan lewat menu di kiri atas.",
         icon = Icons.Rounded.AccountBalanceWallet
     )
 )
@@ -434,7 +434,7 @@ private fun MiniPriorityRow(
             modifier = Modifier.weight(1f)
         ) {
             Icon(
-                imageVector = if (isFull) Icons.Rounded.CheckCircle else Icons.Rounded.TrendingDown,
+                imageVector = if (isFull) Icons.Rounded.CheckCircle else Icons.AutoMirrored.Rounded.TrendingDown,
                 contentDescription = null,
                 tint = if (isFull) sem.success else sem.warning,
                 modifier = Modifier.size(15.dp)
@@ -474,7 +474,7 @@ private fun StepTwoShortfallSurplusCard() {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.TrendingDown,
+                    imageVector = Icons.AutoMirrored.Rounded.TrendingDown,
                     contentDescription = null,
                     tint = sem.warning,
                     modifier = Modifier.size(20.dp)
@@ -566,7 +566,7 @@ private fun StepThreeWorkspaceCard() {
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Pengingat: pantau hutang, piutang, dan jatuh tempo.",
+                    text = "Tugas & Hutang/Piutang: pantau jadwal serta cicilan.",
                     style = MaterialTheme.typography.bodySmall
                 )
             }

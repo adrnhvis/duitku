@@ -20,7 +20,8 @@ data class PositionEntity(
     val percent: Double,
     val priority: Int,
     val balance: Long,
-    val shortfall: Long
+    val shortfall: Long,
+    val goalBalance: Long? = null
 )
 
 @Entity(tableName = "daily_history")
@@ -67,7 +68,9 @@ data class ExpenseCategoryEntity(
     @PrimaryKey val id: String,
     val nama: String,
     val bawaan: Boolean,
-    val isSystemPos: Boolean = false
+    val isSystemPos: Boolean = false,
+    val limitAmount: Long? = null,
+    val limitPeriod: String = "none"
 )
 
 @Entity(tableName = "daily_expense_notes")
@@ -82,4 +85,45 @@ data class DailyExpenseEntity(
     val catatan: String,
     val sumberPosId: String? = null,
     val linkedPosExpenseId: String? = null
+)
+
+@Entity(tableName = "daily_notes")
+data class DailyNoteEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val content: String,
+    val noteDateIso: String,
+    val categoryKey: String,
+    val checklistJson: String,
+    val isPinned: Boolean,
+    val createdAtMillis: Long,
+    val updatedAtMillis: Long
+)
+
+@Entity(tableName = "recurring_templates")
+data class RecurringTemplateEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val defaultAmount: Long,
+    val flowTypeKey: String,
+    val expenseTypeKey: String,
+    val kategoriId: String,
+    val frequencyKey: String,
+    val note: String,
+    val lastUsedDateIso: String?,
+    val createdAtMillis: Long,
+    val updatedAtMillis: Long
+)
+
+@Entity(tableName = "daily_cash_closes")
+data class DailyCashCloseEntity(
+    @PrimaryKey val dateIso: String,
+    val openingCash: Long,
+    val recordedIncome: Long,
+    val recordedExpense: Long,
+    val expectedCash: Long,
+    val actualCash: Long,
+    val discrepancy: Long,
+    val note: String,
+    val closedAtMillis: Long
 )

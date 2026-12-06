@@ -6,25 +6,40 @@ import com.example.ai.FinancialAdvicePromptBuilder
 import com.example.data.local.AppDao
 import com.example.data.local.AppDatabase
 import com.example.data.local.AppSettingsEntity
+import com.example.data.local.DailyCashCloseEntity
 import com.example.data.local.DailyExpenseEntity
+import com.example.data.local.DailyNoteEntity
 import com.example.data.local.ExpenseCategoryEntity
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.HistoryEntryEntity
 import com.example.data.local.PositionEntity
+import com.example.data.local.RecurringTemplateEntity
 import com.example.data.local.ReminderEntity
 import com.example.domain.AllocationEngine
 import com.example.domain.DailyExpenseEngine
+import com.example.domain.DailyNoteEngine
 import com.example.domain.ReminderEngine
 import com.example.domain.model.AllocationResult
 import com.example.domain.model.AppDataSnapshot
 import com.example.domain.model.BudgetPosition
+import com.example.domain.model.CategoryLimitPeriod
 import com.example.domain.model.CoverFromBufferOutcome
+import com.example.domain.model.DailyCashCloseRecord
 import com.example.domain.model.DailyExpenseRecord
 import com.example.domain.model.DailyExpenseType
 import com.example.domain.model.DailyHistoryEntry
+import com.example.domain.model.DailyNote
+import com.example.domain.model.NoteCategory
+import com.example.domain.model.NoteChecklistItem
+import com.example.domain.model.DebtPaymentCashMode
+import com.example.domain.model.DebtPaymentCashOption
 import com.example.domain.model.ExpenseCategory
 import com.example.domain.model.ExpenseEntry
 import com.example.domain.model.FullBackupData
+import com.example.domain.model.InstallmentPaymentOutcome
+import com.example.domain.model.RecurringFlowType
+import com.example.domain.model.RecurringFrequency
+import com.example.domain.model.RecurringTemplate
 import com.example.domain.model.ReminderItem
 import com.example.domain.model.ReminderPriority
 import com.example.domain.model.ReminderRecurrence
@@ -34,6 +49,21 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import java.util.UUID
+
+data class ConfirmedAiExpenseInput(
+    val nama: String,
+    val nominal: Long,
+    val jenis: DailyExpenseType,
+    val kategoriId: String,
+    val tanggalIso: String,
+    val catatan: String,
+    val cashSourcePosId: String? = null
+)
+
+data class ConfirmedAiExpenseOutcome(
+    val savedCount: Int,
+    val deductedTotal: Long
+)
 
 class AturDuitRepository(
     private val database: AppDatabase,
@@ -75,6 +105,18 @@ class AturDuitRepository(
         } else {
             DailyExpenseEngine.ensureRequiredCategories(list.map { it.toDomain() })
         }
+    }
+
+    val dailyNotesFlow: Flow<List<DailyNote>> = dao.observeDailyNotes().map { list ->
+        list.map { it.toDomain() }
+    }
+
+    val recurringTemplatesFlow: Flow<List<RecurringTemplate>> = dao.observeRecurringTemplates().map { list ->
+        list.map { it.toDomain() }
+    }
+
+    val dailyCashClosesFlow: Flow<List<DailyCashCloseRecord>> = dao.observeDailyCashCloses().map { list ->
+        list.map { it.toDomain() }
     }
 
     val lastReminderCheckMillisFlow: Flow<Long> = dao.observeSettings().map {
@@ -124,38 +166,53 @@ class AturDuitRepository(
 
     suspend fun loadFinancialAdviceContext(): FinancialAdviceDataContext {
         val snapshot = loadCurrentSnapshot()
-        return FinancialAdvicePromptBuilder.buildContextFromRoomSnapshot(snapshot)
+        val dailyExpenses = dao.getDailyExpensesOnce().map { it.toDomain() }
+        val rawCategories = dao.getExpenseCategoriesOnce().map { it.toDomain() }
+        val categories = if (rawCategories.isEmpty()) {
+            DailyExpenseEngine.defaultCategories()
+        } else {
+            DailyExpenseEngine.ensureRequiredCategories(rawCategories)
+        }
+        return FinancialAdvicePromptBuilder.buildContextFromRoomSnapshot(
+            snapshot = snapshot,
+            dailyExpenses = dailyExpenses,
+            expenseCategories = categories
+        )
     }
 
     suspend fun recordIncome(dateIso: String, income: Long): AllocationResult {
         return database.withTransaction {
-            val current = loadCurrentSnapshot()
-            val lastCheck = dao.getSettingsOnce()?.lastReminderCheckMillis ?: 0L
-            val existingForDate = current.history.filter { it.dateIso == dateIso }
-            val maxExistingCreatedAt = existingForDate.maxOfOrNull { it.createdAtMillis } ?: 0L
-            val nowMillis = maxOf(System.currentTimeMillis(), maxExistingCreatedAt + 1L)
-
-            val newEntry = DailyHistoryEntry(
-                id = "tx-${UUID.randomUUID()}",
-                dateIso = dateIso,
-                income = income,
-                result = AllocationEngine.emptyAllocationResult(current.totalTarget),
-                createdAtMillis = nowMillis
-            )
-            val (updated, mappedEntries) = AllocationEngine.recalculateDateAllocation(
-                snapshot = current,
-                dateIso = dateIso,
-                updatedEntriesForDate = existingForDate + newEntry
-            )
-
-            dao.upsertSettings(updated.toSettingsEntity(lastCheck))
-            dao.upsertPositions(updated.positions.map { it.toEntity() })
-            dao.upsertHistoryEntries(mappedEntries.map { it.toEntity() })
-
-            mappedEntries
-                .maxWith(compareBy<DailyHistoryEntry> { it.createdAtMillis }.thenBy { it.id })
-                .result
+            recordIncomeInTx(dateIso, income)
         }
+    }
+
+    private suspend fun recordIncomeInTx(dateIso: String, income: Long): AllocationResult {
+        val current = loadCurrentSnapshot()
+        val lastCheck = dao.getSettingsOnce()?.lastReminderCheckMillis ?: 0L
+        val existingForDate = current.history.filter { it.dateIso == dateIso }
+        val maxExistingCreatedAt = existingForDate.maxOfOrNull { it.createdAtMillis } ?: 0L
+        val nowMillis = maxOf(System.currentTimeMillis(), maxExistingCreatedAt + 1L)
+
+        val newEntry = DailyHistoryEntry(
+            id = "tx-${UUID.randomUUID()}",
+            dateIso = dateIso,
+            income = income,
+            result = AllocationEngine.emptyAllocationResult(current.totalTarget),
+            createdAtMillis = nowMillis
+        )
+        val (updated, mappedEntries) = AllocationEngine.recalculateDateAllocation(
+            snapshot = current,
+            dateIso = dateIso,
+            updatedEntriesForDate = existingForDate + newEntry
+        )
+
+        dao.upsertSettings(updated.toSettingsEntity(lastCheck))
+        dao.upsertPositions(updated.positions.map { it.toEntity() })
+        dao.upsertHistoryEntries(mappedEntries.map { it.toEntity() })
+
+        return mappedEntries
+            .maxWith(compareBy<DailyHistoryEntry> { it.createdAtMillis }.thenBy { it.id })
+            .result
     }
 
     suspend fun coverShortfallsFromBuffer(): CoverFromBufferOutcome {
@@ -178,71 +235,103 @@ class AturDuitRepository(
         note: String = ""
     ) {
         if (amount <= 0L) return
+        val cleanDate = dateIso.ifBlank { AllocationEngine.todayIso() }
         database.withTransaction {
-            val settings = dao.getSettingsOnce() ?: return@withTransaction
-            val resolvedName: String
-            val resolvedPriority: Int
-            val actualSpent: Long
+            deductBalanceAndRecordExpenseInTx(
+                posId = posId,
+                amount = amount,
+                cleanDate = cleanDate,
+                dailyExpenseTitlePrefix = "Bayar",
+                note = note.trim()
+            )
+        }
+    }
 
-            when (posId) {
-                AllocationEngine.BUFFER_POS_ID -> {
-                    actualSpent = amount.coerceAtMost(settings.bufferBalance).coerceAtLeast(0L)
-                    if (actualSpent <= 0L) return@withTransaction
-                    resolvedName = "Dana Penyangga"
-                    resolvedPriority = 998
-                    dao.upsertSettings(settings.copy(bufferBalance = settings.bufferBalance - actualSpent))
-                }
-                AllocationEngine.JAJAN_POS_ID -> {
-                    actualSpent = amount.coerceAtMost(settings.jajanBalance).coerceAtLeast(0L)
-                    if (actualSpent <= 0L) return@withTransaction
-                    resolvedName = "Jajan"
-                    resolvedPriority = 999
-                    dao.upsertSettings(settings.copy(jajanBalance = settings.jajanBalance - actualSpent))
-                }
-                else -> {
-                    val positions = dao.getPositionsOnce()
-                    val target = positions.find { it.id == posId } ?: return@withTransaction
-                    actualSpent = amount.coerceAtMost(target.balance).coerceAtLeast(0L)
-                    if (actualSpent <= 0L) return@withTransaction
-                    resolvedName = target.name
-                    resolvedPriority = target.priority
-                    dao.upsertPosition(target.copy(balance = target.balance - actualSpent))
-                }
+    private suspend fun deductBalanceAndRecordExpenseInTx(
+        posId: String,
+        amount: Long,
+        cleanDate: String,
+        dailyExpenseTitlePrefix: String,
+        note: String,
+        customDailyTitle: String? = null
+    ): String? {
+        val settings = dao.getSettingsOnce() ?: return null
+        val resolvedName: String
+        val resolvedPriority: Int
+        val actualSpent = amount
+
+        when (posId) {
+            AllocationEngine.BUFFER_POS_ID -> {
+                resolvedName = "Dana Penyangga"
+                resolvedPriority = 998
+                dao.upsertSettings(settings.copy(bufferBalance = settings.bufferBalance - actualSpent))
             }
+            AllocationEngine.JAJAN_POS_ID -> {
+                resolvedName = "Jajan"
+                resolvedPriority = 999
+                dao.upsertSettings(settings.copy(jajanBalance = settings.jajanBalance - actualSpent))
+            }
+            else -> {
+                val positions = dao.getPositionsOnce()
+                val target = positions.find { it.id == posId } ?: return null
+                resolvedName = target.name
+                resolvedPriority = target.priority
+                dao.upsertPosition(target.copy(balance = target.balance - actualSpent))
+            }
+        }
 
-            val posExpenseId = "exp-${UUID.randomUUID()}"
-            val nowMillis = System.currentTimeMillis()
-            dao.upsertExpense(
-                ExpenseEntity(
-                    id = posExpenseId,
-                    posId = posId,
-                    posName = resolvedName,
-                    priority = resolvedPriority,
-                    dateIso = dateIso,
-                    amount = actualSpent,
-                    note = note.trim(),
-                    createdAtMillis = nowMillis
-                )
+        val posExpenseId = "exp-${UUID.randomUUID()}"
+        val nowMillis = System.currentTimeMillis()
+        dao.upsertExpense(
+            ExpenseEntity(
+                id = posExpenseId,
+                posId = posId,
+                posName = resolvedName,
+                priority = resolvedPriority,
+                dateIso = cleanDate,
+                amount = actualSpent,
+                note = note,
+                createdAtMillis = nowMillis
             )
+        )
 
-            // Efek tambahan Catat Pemakaian: buat 1 catatan pengeluaran otomatis (tidak mengubah logika saldo)
-            dao.insertMissingExpenseCategories(
-                DailyExpenseEngine.defaultCategories().map { it.toEntity() }
+        // Buat 1 catatan pengeluaran otomatis dengan nominal yang sama agar sinkron dengan tab Pengeluaran
+        dao.insertMissingExpenseCategories(
+            DailyExpenseEngine.defaultCategories().map { it.toEntity() }
+        )
+        dao.upsertDailyExpense(
+            DailyExpenseEntity(
+                id = "dexp-${UUID.randomUUID()}",
+                tanggal = cleanDate,
+                waktuDicatat = nowMillis,
+                nama = customDailyTitle ?: "$dailyExpenseTitlePrefix: $resolvedName",
+                nominal = actualSpent,
+                kategoriId = DailyExpenseEngine.CAT_PEMBAYARAN_POS_ID,
+                jenis = DailyExpenseType.POS.key,
+                catatan = note,
+                sumberPosId = posId,
+                linkedPosExpenseId = posExpenseId
             )
-            dao.upsertDailyExpense(
-                DailyExpenseEntity(
-                    id = "dexp-${UUID.randomUUID()}",
-                    tanggal = AllocationEngine.todayIso(),
-                    waktuDicatat = nowMillis,
-                    nama = "Bayar: $resolvedName",
-                    nominal = actualSpent,
-                    kategoriId = DailyExpenseEngine.CAT_PEMBAYARAN_POS_ID,
-                    jenis = DailyExpenseType.POS.key,
-                    catatan = note.trim(),
-                    sumberPosId = posId,
-                    linkedPosExpenseId = posExpenseId
-                )
-            )
+        )
+        return resolvedName
+    }
+
+    private suspend fun depositToTargetInTx(posId: String, amount: Long): String? {
+        val settings = dao.getSettingsOnce() ?: return null
+        return when (posId) {
+            AllocationEngine.BUFFER_POS_ID -> {
+                dao.upsertSettings(settings.copy(bufferBalance = settings.bufferBalance + amount))
+                "Dana Penyangga"
+            }
+            AllocationEngine.JAJAN_POS_ID -> {
+                dao.upsertSettings(settings.copy(jajanBalance = settings.jajanBalance + amount))
+                "Jajan"
+            }
+            else -> {
+                val target = dao.getPositionsOnce().find { it.id == posId } ?: return null
+                dao.upsertPosition(target.copy(balance = target.balance + amount))
+                target.name
+            }
         }
     }
 
@@ -289,6 +378,73 @@ class AturDuitRepository(
         }
     }
 
+    suspend fun recordConfirmedAiExpenses(
+        items: List<ConfirmedAiExpenseInput>
+    ): ConfirmedAiExpenseOutcome {
+        val validItems = items.filter { it.nama.trim().isNotEmpty() && it.nominal > 0L }
+        if (validItems.isEmpty()) return ConfirmedAiExpenseOutcome(0, 0L)
+
+        return database.withTransaction {
+            dao.insertMissingExpenseCategories(
+                DailyExpenseEngine.defaultCategories().map { it.toEntity() }
+            )
+            val baseMillis = System.currentTimeMillis()
+            var savedCount = 0
+            var deductedTotal = 0L
+
+            validItems.forEachIndexed { index, item ->
+                val cleanName = item.nama.trim()
+                val cleanDate = item.tanggalIso.ifBlank { AllocationEngine.todayIso() }
+                val cleanNote = item.catatan.trim()
+                val sourceId = item.cashSourcePosId?.takeIf { it.isNotBlank() }
+
+                val deductedName = if (sourceId != null) {
+                    deductBalanceAndRecordExpenseInTx(
+                        posId = sourceId,
+                        amount = item.nominal,
+                        cleanDate = cleanDate,
+                        dailyExpenseTitlePrefix = "Pengeluaran",
+                        note = cleanNote,
+                        customDailyTitle = cleanName
+                    )
+                } else {
+                    null
+                }
+
+                if (deductedName != null) {
+                    deductedTotal += item.nominal
+                    savedCount++
+                } else {
+                    val safeJenis = if (item.jenis == DailyExpenseType.POS) {
+                        DailyExpenseType.PRIBADI
+                    } else {
+                        item.jenis
+                    }
+                    dao.upsertDailyExpense(
+                        DailyExpenseRecord(
+                            id = "dexp-${UUID.randomUUID()}",
+                            tanggal = cleanDate,
+                            waktuDicatat = baseMillis + index,
+                            nama = cleanName,
+                            nominal = item.nominal,
+                            kategoriId = item.kategoriId.ifBlank { DailyExpenseEngine.CAT_LAINNYA_ID },
+                            jenis = safeJenis,
+                            catatan = cleanNote,
+                            sumberPosId = null,
+                            linkedPosExpenseId = null
+                        ).toEntity()
+                    )
+                    savedCount++
+                }
+            }
+
+            ConfirmedAiExpenseOutcome(
+                savedCount = savedCount,
+                deductedTotal = deductedTotal
+            )
+        }
+    }
+
     /**
      * Menghapus satu catatan pengeluaran harian.
      * Murni menghapus catatan — TIDAK pernah mengubah saldo pos, Dana Penyangga, atau Jajan.
@@ -315,6 +471,31 @@ class AturDuitRepository(
                 return@withTransaction
             }
             dao.upsertExpenseCategory(existing.copy(nama = newName.trim()))
+        }
+    }
+
+    suspend fun updateCategoryLimit(
+        categoryId: String,
+        limitAmount: Long?,
+        limitPeriod: CategoryLimitPeriod
+    ) {
+        database.withTransaction {
+            val existing = dao.getExpenseCategoriesOnce().find { it.id == categoryId } ?: return@withTransaction
+            if (existing.isSystemPos || existing.id == DailyExpenseEngine.CAT_PEMBAYARAN_POS_ID) {
+                return@withTransaction
+            }
+            val cleanPeriod = if (limitAmount == null || limitAmount <= 0L) {
+                CategoryLimitPeriod.NONE
+            } else {
+                limitPeriod
+            }
+            val cleanAmount = if (cleanPeriod == CategoryLimitPeriod.NONE) null else limitAmount
+            dao.upsertExpenseCategory(
+                existing.copy(
+                    limitAmount = cleanAmount,
+                    limitPeriod = cleanPeriod.key
+                )
+            )
         }
     }
 
@@ -412,7 +593,14 @@ class AturDuitRepository(
         }
     }
 
-    suspend fun savePosition(editId: String?, name: String, percent: Double, priority: Int) {
+    suspend fun savePosition(
+        editId: String?,
+        name: String,
+        percent: Double,
+        priority: Int,
+        goalBalance: Long? = null
+    ) {
+        val cleanGoal = goalBalance?.takeIf { it > 0L }
         database.withTransaction {
             val positions = dao.getPositionsOnce()
             if (editId != null) {
@@ -422,7 +610,8 @@ class AturDuitRepository(
                         existing.copy(
                             name = name.trim(),
                             percent = percent,
-                            priority = priority
+                            priority = priority,
+                            goalBalance = cleanGoal
                         )
                     )
                 }
@@ -435,10 +624,19 @@ class AturDuitRepository(
                         percent = percent,
                         priority = priority,
                         balance = 0L,
-                        shortfall = 0L
+                        shortfall = 0L,
+                        goalBalance = cleanGoal
                     )
                 )
             }
+        }
+    }
+
+    suspend fun updatePositionGoal(posId: String, goalBalance: Long?) {
+        val cleanGoal = goalBalance?.takeIf { it > 0L }
+        database.withTransaction {
+            val existing = dao.getPositionsOnce().find { it.id == posId } ?: return@withTransaction
+            dao.upsertPosition(existing.copy(goalBalance = cleanGoal))
         }
     }
 
@@ -506,17 +704,21 @@ class AturDuitRepository(
      * Records an installment payment for HUTANG_SAYA or PIUTANG.
      * If remaining amount becomes 0, automatically marks status as SELESAI and
      * generates the next recurring item if applicable.
+     * Also optionally links the payment to Pos/Penyangga/Jajan balances or daily income allocation.
      */
     suspend fun recordInstallmentPayment(
         reminderId: String,
         amount: Long,
-        dateIso: String
-    ): Pair<ReminderItem, ReminderItem?>? {
+        dateIso: String,
+        cashOption: DebtPaymentCashOption = DebtPaymentCashOption()
+    ): InstallmentPaymentOutcome? {
+        if (amount <= 0L) return null
+        val cleanDate = dateIso.ifBlank { AllocationEngine.todayIso() }
         return database.withTransaction {
             val entity = dao.getReminderById(reminderId) ?: return@withTransaction null
             val current = entity.toDomain()
             val wasIncomplete = current.status == ReminderStatus.BELUM
-            val updated = ReminderEngine.applyInstallmentPayment(current, amount, dateIso)
+            val updated = ReminderEngine.applyInstallmentPayment(current, amount, cleanDate)
             dao.upsertReminder(updated.toEntity())
 
             var nextRecurring: ReminderItem? = null
@@ -526,7 +728,57 @@ class AturDuitRepository(
                     dao.upsertReminder(nextRecurring.toEntity())
                 }
             }
-            updated to nextRecurring
+
+            var appliedMode = DebtPaymentCashMode.RECORD_ONLY
+            var targetPosName: String? = null
+            var allocationResult: AllocationResult? = null
+
+            when {
+                current.jenis == ReminderType.HUTANG_SAYA &&
+                    cashOption.mode == DebtPaymentCashMode.DEDUCT_POS &&
+                    !cashOption.targetPosId.isNullOrBlank() -> {
+                    val personOrTitle = current.namaOrang.ifBlank { current.judul }
+                    val expenseNote = if (current.namaOrang.isNotBlank()) {
+                        "${current.judul} (${current.namaOrang})"
+                    } else {
+                        current.judul
+                    }
+                    val deductedName = deductBalanceAndRecordExpenseInTx(
+                        posId = cashOption.targetPosId,
+                        amount = amount,
+                        cleanDate = cleanDate,
+                        dailyExpenseTitlePrefix = "Bayar Hutang",
+                        note = expenseNote,
+                        customDailyTitle = "Bayar Hutang: $personOrTitle"
+                    )
+                    if (deductedName != null) {
+                        appliedMode = DebtPaymentCashMode.DEDUCT_POS
+                        targetPosName = deductedName
+                    }
+                }
+                current.jenis == ReminderType.PIUTANG &&
+                    cashOption.mode == DebtPaymentCashMode.ALLOCATE_INCOME -> {
+                    allocationResult = recordIncomeInTx(cleanDate, amount)
+                    appliedMode = DebtPaymentCashMode.ALLOCATE_INCOME
+                }
+                current.jenis == ReminderType.PIUTANG &&
+                    cashOption.mode == DebtPaymentCashMode.DEPOSIT_POS &&
+                    !cashOption.targetPosId.isNullOrBlank() -> {
+                    val depositedName = depositToTargetInTx(cashOption.targetPosId, amount)
+                    if (depositedName != null) {
+                        appliedMode = DebtPaymentCashMode.DEPOSIT_POS
+                        targetPosName = depositedName
+                    }
+                }
+            }
+
+            InstallmentPaymentOutcome(
+                updatedReminder = updated,
+                nextRecurringReminder = nextRecurring,
+                cashMode = appliedMode,
+                targetPosName = targetPosName,
+                allocationResult = allocationResult
+            )
         }
     }
 
@@ -538,6 +790,61 @@ class AturDuitRepository(
         }
     }
 
+    suspend fun upsertDailyNote(note: DailyNote) {
+        dao.upsertDailyNote(note.toEntity())
+    }
+
+    suspend fun toggleDailyNotePin(noteId: String): Boolean? {
+        val existing = dao.getDailyNoteById(noteId) ?: return null
+        val updated = existing.copy(
+            isPinned = !existing.isPinned,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        dao.upsertDailyNote(updated)
+        return updated.isPinned
+    }
+
+    suspend fun toggleDailyNoteChecklistItem(noteId: String, itemId: String) {
+        val existing = dao.getDailyNoteById(noteId)?.toDomain() ?: return
+        val updatedItems = DailyNoteEngine.toggleChecklistItem(existing.checklistItems, itemId)
+        dao.upsertDailyNote(
+            existing.copy(
+                checklistItems = updatedItems,
+                updatedAtMillis = System.currentTimeMillis()
+            ).toEntity()
+        )
+    }
+
+    suspend fun deleteDailyNote(noteId: String) {
+        dao.deleteDailyNoteById(noteId)
+    }
+
+    suspend fun upsertRecurringTemplate(template: RecurringTemplate) {
+        dao.upsertRecurringTemplate(template.toEntity())
+    }
+
+    suspend fun markRecurringTemplateUsed(templateId: String, dateIso: String) {
+        val existing = dao.getRecurringTemplateById(templateId) ?: return
+        dao.upsertRecurringTemplate(
+            existing.copy(
+                lastUsedDateIso = dateIso,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun deleteRecurringTemplate(templateId: String) {
+        dao.deleteRecurringTemplateById(templateId)
+    }
+
+    suspend fun saveDailyCashClose(record: DailyCashCloseRecord) {
+        dao.upsertDailyCashClose(record.toEntity())
+    }
+
+    suspend fun deleteDailyCashClose(dateIso: String) {
+        dao.deleteDailyCashCloseByDate(dateIso)
+    }
+
     suspend fun resetToDefault() {
         database.withTransaction {
             saveBackupInternal(
@@ -546,7 +853,10 @@ class AturDuitRepository(
                     reminders = emptyList(),
                     lastReminderCheckMillis = System.currentTimeMillis(),
                     dailyExpenses = emptyList(),
-                    expenseCategories = DailyExpenseEngine.defaultCategories()
+                    expenseCategories = DailyExpenseEngine.defaultCategories(),
+                    dailyNotes = emptyList(),
+                    recurringTemplates = emptyList(),
+                    dailyCashCloses = emptyList()
                 )
             )
         }
@@ -562,7 +872,10 @@ class AturDuitRepository(
                     reminders = emptyList(),
                     lastReminderCheckMillis = 0L,
                     dailyExpenses = emptyList(),
-                    expenseCategories = DailyExpenseEngine.defaultCategories()
+                    expenseCategories = DailyExpenseEngine.defaultCategories(),
+                    dailyNotes = emptyList(),
+                    recurringTemplates = emptyList(),
+                    dailyCashCloses = emptyList()
                 )
             )
             return defaults
@@ -587,7 +900,10 @@ class AturDuitRepository(
             reminders = backup.reminders.map { it.toEntity() },
             expenses = backup.snapshot.expenses.map { it.toEntity() },
             expenseCategories = ensuredCategories.map { it.toEntity() },
-            dailyExpenses = backup.dailyExpenses.map { it.toEntity() }
+            dailyExpenses = backup.dailyExpenses.map { it.toEntity() },
+            dailyNotes = backup.dailyNotes.map { it.toEntity() },
+            recurringTemplates = backup.recurringTemplates.map { it.toEntity() },
+            dailyCashCloses = backup.dailyCashCloses.map { it.toEntity() }
         )
     }
 
@@ -608,7 +924,8 @@ class AturDuitRepository(
             percent = percent,
             priority = priority,
             balance = balance,
-            shortfall = shortfall
+            shortfall = shortfall,
+            goalBalance = goalBalance?.takeIf { it > 0L }
         )
 
     private fun PositionEntity.toDomain(): BudgetPosition =
@@ -618,7 +935,8 @@ class AturDuitRepository(
             percent = percent,
             priority = priority,
             balance = balance,
-            shortfall = shortfall
+            shortfall = shortfall,
+            goalBalance = goalBalance?.takeIf { it > 0L }
         )
 
     private fun DailyHistoryEntry.toEntity(): HistoryEntryEntity =
@@ -711,16 +1029,27 @@ class AturDuitRepository(
             id = id,
             nama = nama,
             bawaan = bawaan,
-            isSystemPos = isSystemPos
+            isSystemPos = isSystemPos,
+            limitAmount = if (hasActiveLimit) limitAmount else null,
+            limitPeriod = if (hasActiveLimit) limitPeriod.key else CategoryLimitPeriod.NONE.key
         )
 
-    private fun ExpenseCategoryEntity.toDomain(): ExpenseCategory =
-        ExpenseCategory(
+    private fun ExpenseCategoryEntity.toDomain(): ExpenseCategory {
+        val parsedPeriod = if (isSystemPos) {
+            CategoryLimitPeriod.NONE
+        } else {
+            CategoryLimitPeriod.fromKey(limitPeriod)
+        }
+        val validLimit = limitAmount?.takeIf { it > 0L && parsedPeriod != CategoryLimitPeriod.NONE }
+        return ExpenseCategory(
             id = id,
             nama = nama,
             bawaan = bawaan,
-            isSystemPos = isSystemPos
+            isSystemPos = isSystemPos,
+            limitAmount = validLimit,
+            limitPeriod = if (validLimit == null) CategoryLimitPeriod.NONE else parsedPeriod
         )
+    }
 
     private fun DailyExpenseRecord.toEntity(): DailyExpenseEntity =
         DailyExpenseEntity(
@@ -748,5 +1077,94 @@ class AturDuitRepository(
             catatan = catatan,
             sumberPosId = sumberPosId,
             linkedPosExpenseId = linkedPosExpenseId
+        )
+
+    private fun DailyNote.toEntity(): DailyNoteEntity =
+        DailyNoteEntity(
+            id = id,
+            title = title,
+            content = content,
+            noteDateIso = noteDateIso,
+            categoryKey = category.key,
+            checklistJson = DailyNoteEngine.checklistToJson(checklistItems),
+            isPinned = isPinned,
+            createdAtMillis = createdAtMillis,
+            updatedAtMillis = updatedAtMillis
+        )
+
+    private fun DailyNoteEntity.toDomain(): DailyNote =
+        DailyNote(
+            id = id,
+            title = title,
+            content = content,
+            noteDateIso = noteDateIso,
+            category = NoteCategory.fromKey(categoryKey),
+            checklistItems = DailyNoteEngine.checklistFromJson(checklistJson),
+            isPinned = isPinned,
+            createdAtMillis = createdAtMillis,
+            updatedAtMillis = updatedAtMillis
+        )
+
+    private fun RecurringTemplate.toEntity(): RecurringTemplateEntity =
+        RecurringTemplateEntity(
+            id = id,
+            name = name,
+            defaultAmount = defaultAmount,
+            flowTypeKey = flowType.key,
+            expenseTypeKey = expenseType.key,
+            kategoriId = kategoriId,
+            frequencyKey = frequency.key,
+            note = note,
+            lastUsedDateIso = lastUsedDateIso,
+            createdAtMillis = createdAtMillis,
+            updatedAtMillis = updatedAtMillis
+        )
+
+    private fun RecurringTemplateEntity.toDomain(): RecurringTemplate {
+        val parsedExpenseType = DailyExpenseType.fromKey(expenseTypeKey)
+        val safeExpenseType = if (parsedExpenseType == DailyExpenseType.POS) {
+            DailyExpenseType.PRIBADI
+        } else {
+            parsedExpenseType
+        }
+        return RecurringTemplate(
+            id = id,
+            name = name,
+            defaultAmount = defaultAmount,
+            flowType = RecurringFlowType.fromKey(flowTypeKey),
+            expenseType = safeExpenseType,
+            kategoriId = kategoriId,
+            frequency = RecurringFrequency.fromKey(frequencyKey),
+            note = note,
+            lastUsedDateIso = lastUsedDateIso,
+            createdAtMillis = createdAtMillis,
+            updatedAtMillis = updatedAtMillis
+        )
+    }
+
+    private fun DailyCashCloseRecord.toEntity(): DailyCashCloseEntity =
+        DailyCashCloseEntity(
+            dateIso = dateIso,
+            openingCash = openingCash,
+            recordedIncome = recordedIncome,
+            recordedExpense = recordedExpense,
+            expectedCash = expectedCash,
+            actualCash = actualCash,
+            discrepancy = discrepancy,
+            note = note,
+            closedAtMillis = closedAtMillis
+        )
+
+    private fun DailyCashCloseEntity.toDomain(): DailyCashCloseRecord =
+        DailyCashCloseRecord(
+            dateIso = dateIso,
+            openingCash = openingCash,
+            recordedIncome = recordedIncome,
+            recordedExpense = recordedExpense,
+            expectedCash = expectedCash,
+            actualCash = actualCash,
+            discrepancy = discrepancy,
+            note = note,
+            closedAtMillis = closedAtMillis
         )
 }

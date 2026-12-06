@@ -1,5 +1,6 @@
 package com.example.domain
 
+import com.example.domain.model.DebtGroup
 import com.example.domain.model.FiredReminderAlert
 import com.example.domain.model.PaymentRecord
 import com.example.domain.model.ReminderGroup
@@ -102,6 +103,55 @@ object ReminderEngine {
         }
     }
 
+    /**
+     * Menyarankan opsi integrasi kas bawaan saat membuka dialog pembayaran hutang/piutang:
+     * - Piutang: default "Bagi seperti pendapatan harian".
+     * - Hutang Saya: cari sumber dana aman (Penyangga -> Jajan -> Pos non-kewajiban -> Pos kewajiban)
+     *   yang cukup menutup sisa tagihan, atau minimal bersaldo > 0; jika semua kosong, pilih Hanya Catat Cicilan.
+     */
+    fun suggestDefaultDebtPaymentOption(
+        reminder: ReminderItem,
+        positions: List<com.example.domain.model.BudgetPosition>,
+        bufferBalance: Long,
+        jajanBalance: Long
+    ): com.example.domain.model.DebtPaymentCashOption {
+        if (reminder.jenis == ReminderType.PIUTANG) {
+            return com.example.domain.model.DebtPaymentCashOption(
+                mode = com.example.domain.model.DebtPaymentCashMode.ALLOCATE_INCOME,
+                targetPosId = null
+            )
+        }
+        val sortedPos = positions.sortedBy { it.priority }
+        val nonObligationPos = sortedPos.filter { !AllocationEngine.isObligationPriorityPos(it.id, it.priority) }
+        val obligationPos = sortedPos.filter { AllocationEngine.isObligationPriorityPos(it.id, it.priority) }
+
+        val candidates = buildList {
+            add(AllocationEngine.BUFFER_POS_ID to bufferBalance)
+            add(AllocationEngine.JAJAN_POS_ID to jajanBalance)
+            nonObligationPos.forEach { add(it.id to it.balance) }
+            obligationPos.forEach { add(it.id to it.balance) }
+        }
+
+        val enough = if (reminder.sisa > 0L) {
+            candidates.firstOrNull { it.second >= reminder.sisa }
+        } else {
+            null
+        }
+        val anyPositive = candidates.firstOrNull { it.second > 0L }
+        val picked = enough ?: anyPositive
+        return if (picked != null) {
+            com.example.domain.model.DebtPaymentCashOption(
+                mode = com.example.domain.model.DebtPaymentCashMode.DEDUCT_POS,
+                targetPosId = picked.first
+            )
+        } else {
+            com.example.domain.model.DebtPaymentCashOption(
+                mode = com.example.domain.model.DebtPaymentCashMode.RECORD_ONLY,
+                targetPosId = AllocationEngine.BUFFER_POS_ID
+            )
+        }
+    }
+
     fun groupReminders(
         reminders: List<ReminderItem>,
         filterType: ReminderType?,
@@ -190,6 +240,59 @@ object ReminderEngine {
         }
     }
 
+    fun filterTasksAndDeadlines(reminders: List<ReminderItem>): List<ReminderItem> =
+        reminders.filter { !it.jenis.isDebtOrReceivable }
+
+    fun filterDebtsAndReceivables(reminders: List<ReminderItem>): List<ReminderItem> =
+        reminders.filter { it.jenis.isDebtOrReceivable }
+
+    fun countUrgentTasks(
+        reminders: List<ReminderItem>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Int = countUrgentReminders(filterTasksAndDeadlines(reminders), nowMillis)
+
+    fun countUrgentDebtsAndReceivables(
+        reminders: List<ReminderItem>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Int = countUrgentReminders(filterDebtsAndReceivables(reminders), nowMillis)
+
+    fun groupTasks(
+        reminders: List<ReminderItem>,
+        filterType: ReminderType?,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Map<ReminderGroup, List<ReminderItem>> {
+        val taskItems = filterTasksAndDeadlines(reminders)
+        val safeFilter = filterType?.takeIf { !it.isDebtOrReceivable }
+        return groupReminders(taskItems, safeFilter, nowMillis)
+    }
+
+    fun groupDebtsAndReceivables(
+        reminders: List<ReminderItem>,
+        type: ReminderType,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Map<DebtGroup, List<ReminderItem>> {
+        val sorted = reminders
+            .filter { it.jenis == type }
+            .sortedWith(
+                compareBy<ReminderItem>(
+                    { parseDueDateTimeMillis(it.tanggalJatuhTempo, it.jam) ?: Long.MAX_VALUE },
+                    { -it.prioritas.ordinal }
+                )
+            )
+        val grouped = linkedMapOf<DebtGroup, MutableList<ReminderItem>>()
+        DebtGroup.entries.forEach { grouped[it] = mutableListOf() }
+
+        for (item in sorted) {
+            val debtGroup = when (classifyItemGroup(item, nowMillis)) {
+                ReminderGroup.TERLAMBAT -> DebtGroup.TERLAMBAT
+                ReminderGroup.SELESAI -> DebtGroup.LUNAS
+                else -> DebtGroup.MENDATANG
+            }
+            grouped[debtGroup]?.add(item)
+        }
+        return grouped
+    }
+
     /**
      * Evaluates which reminder offsets fall in the window (windowStartMillis, windowEndMillis].
      * Used both for missed-while-closed checks on startup and periodic 30-second checks while open.
@@ -265,12 +368,12 @@ object ReminderEngine {
             val arr = JSONArray(jsonStr)
             val list = mutableListOf<PaymentRecord>()
             for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
+                val obj = arr.optJSONObject(i) ?: continue
                 list.add(
                     PaymentRecord(
-                        id = obj.optString("id", "pay-$i"),
+                        id = obj.optString("id", "").ifBlank { "pay-$i" },
                         dateIso = obj.optString("date", ""),
-                        amount = obj.optLong("amount", 0L)
+                        amount = obj.optLong("amount", 0L).coerceAtLeast(0L)
                     )
                 )
             }
@@ -329,24 +432,36 @@ object ReminderEngine {
         val payments = mutableListOf<PaymentRecord>()
         if (payArr != null) {
             for (i in 0 until payArr.length()) {
-                val pObj = payArr.getJSONObject(i)
+                val pObj = payArr.optJSONObject(i) ?: continue
+                val amount = pObj.optLong("nominal", pObj.optLong("amount", 0L)).coerceAtLeast(0L)
                 payments.add(
                     PaymentRecord(
-                        id = pObj.optString("id", "pay-$i"),
+                        id = pObj.optString("id", "").ifBlank { "pay-$i" },
                         dateIso = pObj.optString("tanggal", pObj.optString("date", "")),
-                        amount = pObj.optLong("nominal", pObj.optLong("amount", 0L))
+                        amount = amount
                     )
                 )
             }
         }
 
+        val rawDate = obj.optString("tanggal_jatuh_tempo", "").trim()
+        val safeDate = if (Regex("""\d{4}-\d{2}-\d{2}""").matches(rawDate) &&
+            parseDueDateTimeMillis(rawDate, "09:00") != null
+        ) {
+            rawDate
+        } else {
+            AllocationEngine.todayIso()
+        }
+        val rawTime = obj.optString("jam", "").trim()
+        val safeTime = if (isValidTimeHm(rawTime)) rawTime else "09:00"
+
         return ReminderItem(
-            id = obj.optString("id", "rem-${System.currentTimeMillis()}"),
+            id = obj.optString("id", "").ifBlank { "rem-${System.currentTimeMillis()}" },
             jenis = jenis,
-            judul = obj.optString("judul", ""),
+            judul = obj.optString("judul", "").trim(),
             catatan = obj.optString("catatan", ""),
-            tanggalJatuhTempo = obj.optString("tanggal_jatuh_tempo", AllocationEngine.todayIso()),
-            jam = obj.optString("jam", "09:00"),
+            tanggalJatuhTempo = safeDate,
+            jam = safeTime,
             prioritas = ReminderPriority.fromKey(obj.optString("prioritas", "sedang")),
             status = ReminderStatus.fromKey(obj.optString("status", "belum")),
             pengulangan = ReminderRecurrence.fromKey(obj.optString("pengulangan", "sekali")),
@@ -354,7 +469,7 @@ object ReminderEngine {
             namaOrang = obj.optString("nama_orang", ""),
             nominalTotal = obj.optLong("nominal_total", 0L).coerceAtLeast(0L),
             riwayatPembayaran = payments,
-            createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis())
+            createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()).coerceAtLeast(0L)
         )
     }
 }

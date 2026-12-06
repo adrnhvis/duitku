@@ -1,6 +1,8 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -9,13 +11,26 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -59,56 +74,91 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import kotlinx.coroutines.delay
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ai.AndroidAiConfigStorage
+import com.example.ai.FirebaseAiQuickExpenseService
 import com.example.ai.FirebaseFinancialAdviceService
 import com.example.ai.configureAppCheck
 import com.example.data.local.AppDatabase
 import com.example.data.repository.AturDuitRepository
 import com.example.domain.AllocationEngine
+import com.example.domain.RecurringAndCashCloseEngine
 import com.example.domain.ReminderEngine
 import com.example.domain.model.FiredReminderAlert
 import com.example.notification.AndroidNotificationPlatformAdapter
 import com.example.notification.NotificationService
+import com.example.report.PdfReportGenerator
 import com.example.security.AndroidAppLockStorage
 import com.example.security.AndroidBiometricPlatformAdapter
 import com.example.security.AppLockService
+import com.example.ui.components.AndroidOnboardingStorage
+import com.example.ui.components.AppLaunchIntroOverlay
+import com.example.ui.components.DailyCashCloseSheet
+import com.example.ui.components.ExitAppConfirmationDialog
 import com.example.ui.components.FloatingBottomNavTotalHeight
 import com.example.ui.components.FloatingGlassBottomNav
 import com.example.ui.components.LocalFloatingNavBottomPadding
+import com.example.ui.components.OnboardingOverlay
 import com.example.ui.components.PageHeader
+import com.example.ui.components.Sidebar
 import com.example.ui.components.appNavItems
+import com.example.ui.components.rememberReducedMotion
+import com.example.ui.screens.AiQuickExpenseScreen
+import com.example.ui.screens.DailyNotesScreen
+import com.example.ui.screens.DebtsReceivablesScreen
+import com.example.ui.screens.ExpensesScreen
+import com.example.ui.screens.GlobalSearchScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LockScreenOverlay
 import com.example.ui.screens.PositionsScreen
-import com.example.ui.screens.RemindersScreen
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.TasksScreen
+import com.example.ui.theme.AndroidThemePreferenceStorage
 import com.example.ui.theme.AturDuitTheme
 import com.example.ui.theme.LocalSemanticColors
+import com.example.ui.theme.MotionTokens
+import com.example.ui.theme.resolveIsDarkTheme
+import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.AppTab
 import com.example.ui.viewmodel.AturDuitViewModel
+import com.example.ui.viewmodel.SettingsSection
 import com.example.ui.viewmodel.UiMessageEvent
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var biometricAdapter: AndroidBiometricPlatformAdapter
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        configureAppCheck(this, intent)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -130,18 +180,37 @@ class MainActivity : ComponentActivity() {
             storage = AndroidAppLockStorage(applicationContext),
             biometric = biometricAdapter
         )
-        val financialAdviceService = FirebaseFinancialAdviceService()
+        val aiConfigStorage = AndroidAiConfigStorage(applicationContext)
+        val financialAdviceService = FirebaseFinancialAdviceService(aiConfigStorage)
+        val aiQuickExpenseService = FirebaseAiQuickExpenseService(aiConfigStorage)
+        val themePreferenceStorage = AndroidThemePreferenceStorage(applicationContext)
 
         setContent {
-            AturDuitTheme {
-                val viewModel: AturDuitViewModel = viewModel(
-                    factory = AturDuitViewModel.Factory(
-                        repository = repository,
-                        notificationService = notificationService,
-                        appLockService = appLockService,
-                        financialAdviceProvider = financialAdviceService
-                    )
+            val viewModel: AturDuitViewModel = viewModel(
+                factory = AturDuitViewModel.Factory(
+                    repository = repository,
+                    notificationService = notificationService,
+                    appLockService = appLockService,
+                    aiConfigStorage = aiConfigStorage,
+                    financialAdviceProvider = financialAdviceService,
+                    aiQuickExpenseProvider = aiQuickExpenseService,
+                    themePreferenceStorage = themePreferenceStorage
                 )
+            )
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val effectiveDarkTheme = resolveIsDarkTheme(
+                themeMode = uiState.themeMode,
+                isSystemDark = isSystemInDarkTheme()
+            )
+            val view = LocalView.current
+            if (!view.isInEditMode) {
+                SideEffect {
+                    val controller = WindowCompat.getInsetsController(window, view)
+                    controller.isAppearanceLightStatusBars = !effectiveDarkTheme
+                    controller.isAppearanceLightNavigationBars = !effectiveDarkTheme
+                }
+            }
+            AturDuitTheme(darkTheme = effectiveDarkTheme) {
                 AturDuitApp(viewModel = viewModel)
             }
         }
@@ -161,6 +230,75 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val isReducedMotion = rememberReducedMotion()
+    val onboardingStorage = remember(context) {
+        AndroidOnboardingStorage(context.applicationContext)
+    }
+    var showOnboarding by remember {
+        mutableStateOf(!onboardingStorage.hasSeenOnboarding())
+    }
+    var showLaunchIntro by rememberSaveable {
+        mutableStateOf(!isReducedMotion)
+    }
+    var isActivityResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    var showExitDialog by remember { mutableStateOf(false) }
+    var isExitingApp by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showLaunchIntro, isReducedMotion) {
+        if (showLaunchIntro) {
+            if (!isReducedMotion) {
+                delay(560L)
+            }
+            showLaunchIntro = false
+        }
+    }
+
+    LaunchedEffect(uiState.appLockState.isLocked) {
+        if (uiState.appLockState.isLocked) {
+            showExitDialog = false
+        }
+    }
+
+    LaunchedEffect(
+        showLaunchIntro,
+        isActivityResumed,
+        uiState.appLockState.isLocked,
+        uiState.appLockState.canUseBiometricUnlock,
+        uiState.lockSessionId,
+        uiState.hasAutoPromptedBiometricForSession
+    ) {
+        if (!showLaunchIntro &&
+            isActivityResumed &&
+            uiState.appLockState.isLocked &&
+            uiState.appLockState.canUseBiometricUnlock &&
+            !uiState.hasAutoPromptedBiometricForSession
+        ) {
+            if (!isReducedMotion) {
+                delay(120L)
+            }
+            viewModel.triggerAutoBiometricPromptIfEligible()
+        }
+    }
+
+    LaunchedEffect(isExitingApp, isReducedMotion) {
+        if (isExitingApp) {
+            if (!isReducedMotion) {
+                delay(230L)
+            }
+            val activity = context as? Activity
+            activity?.finish()
+            if (activity != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    activity.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_CLOSE, 0, 0)
+                } else {
+                    @Suppress("DEPRECATION")
+                    activity.overridePendingTransition(0, 0)
+                }
+            }
+        }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -184,7 +322,13 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
         }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> viewModel.refreshNotificationPermission()
+                Lifecycle.Event.ON_RESUME -> {
+                    isActivityResumed = true
+                    viewModel.refreshNotificationPermission()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    isActivityResumed = false
+                }
                 Lifecycle.Event.ON_START -> viewModel.onAppForegrounded()
                 Lifecycle.Event.ON_STOP -> {
                     val activity = context as? ComponentActivity
@@ -225,12 +369,20 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
         }
     }
 
-    BackHandler(enabled = !uiState.appLockState.isLocked && uiState.activeTab != AppTab.Home) {
-        if (uiState.activeTab == AppTab.Settings) {
-            viewModel.navigateBackFromSettings()
-        } else {
-            viewModel.selectTab(AppTab.Home)
-        }
+    BackHandler(enabled = !uiState.appLockState.isLocked && uiState.canHandleBackNavigation) {
+        viewModel.navigateBack()
+    }
+
+    BackHandler(
+        enabled = !uiState.appLockState.isLocked &&
+            !uiState.canHandleBackNavigation &&
+            !showLaunchIntro &&
+            !isExitingApp &&
+            !showOnboarding &&
+            uiState.activeCashCloseDateIso == null &&
+            !showExitDialog
+    ) {
+        showExitDialog = true
     }
 
     if (!uiState.appLockState.isLocked && uiState.missedRemindersOnLaunch.isNotEmpty()) {
@@ -238,8 +390,14 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
             missed = uiState.missedRemindersOnLaunch,
             onDismiss = viewModel::dismissMissedRemindersDialog,
             onOpenReminders = {
+                val firstDebt = uiState.missedRemindersOnLaunch.firstOrNull { it.reminder.jenis.isDebtOrReceivable }
+                val allDebts = uiState.missedRemindersOnLaunch.all { it.reminder.jenis.isDebtOrReceivable }
                 viewModel.dismissMissedRemindersDialog()
-                viewModel.selectTab(AppTab.Reminders)
+                if (allDebts && firstDebt != null) {
+                    viewModel.openDebtsAndReceivables(firstDebt.reminder.jenis)
+                } else {
+                    viewModel.selectTab(AppTab.Tasks)
+                }
             }
         )
     }
@@ -252,7 +410,7 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
                 context.contentResolver.openOutputStream(uri)?.use { out ->
                     out.write(viewModel.exportBackupJson().toByteArray(Charsets.UTF_8))
                 }
-                viewModel.notifyMessage("Cadangan JSON (termasuk pengingat) berhasil disimpan.")
+                viewModel.notifyMessage("Cadangan JSON (termasuk pengingat & catatan) berhasil disimpan.")
             } catch (_: Exception) {
                 viewModel.notifyMessage("Gagal menyimpan file JSON.")
             }
@@ -293,6 +451,82 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
         }
     }
 
+    val exportPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val periodLabel = viewModel.uiState.value.activeReportDateRange.displayLabel
+                val bodyText = viewModel.buildActivePeriodReportText()
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    PdfReportGenerator.writeTextReportPdf(
+                        outputStream = out,
+                        title = "Laporan Atur Duit Harian • $periodLabel",
+                        bodyText = bodyText
+                    )
+                }
+                viewModel.notifyMessage("Laporan PDF berhasil disimpan.")
+            } catch (_: Exception) {
+                viewModel.notifyMessage("Gagal menyimpan file PDF.")
+            }
+        }
+    }
+
+    val exportTxtLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(viewModel.buildActivePeriodReportText().toByteArray(Charsets.UTF_8))
+                }
+                viewModel.notifyMessage("Ringkasan laporan TXT berhasil disimpan.")
+            } catch (_: Exception) {
+                viewModel.notifyMessage("Gagal menyimpan file teks laporan.")
+            }
+        }
+    }
+
+    val isContentRevealed = !showLaunchIntro && !uiState.appLockState.isLocked && !isExitingApp
+    val shellScale by animateFloatAsState(
+        targetValue = when {
+            isReducedMotion -> 1f
+            isExitingApp -> 0.94f
+            isContentRevealed -> 1f
+            else -> 0.97f
+        },
+        animationSpec = if (isReducedMotion) {
+            snap()
+        } else if (isExitingApp) {
+            MotionTokens.tweenSmooth(220)
+        } else {
+            MotionTokens.tweenSmooth(280)
+        },
+        label = "app_shell_scale"
+    )
+    val shellAlpha by animateFloatAsState(
+        targetValue = when {
+            isReducedMotion && isExitingApp -> 0f
+            isReducedMotion -> 1f
+            isExitingApp -> 0f
+            isContentRevealed -> 1f
+            else -> 0f
+        },
+        animationSpec = if (isReducedMotion) {
+            snap()
+        } else if (isExitingApp) {
+            MotionTokens.tweenExit(210)
+        } else {
+            MotionTokens.tweenSmooth(240)
+        },
+        label = "app_shell_alpha"
+    )
+    val exitOffsetY by animateDpAsState(
+        targetValue = if (isExitingApp && !isReducedMotion) 24.dp else 0.dp,
+        animationSpec = if (isReducedMotion) snap() else MotionTokens.tweenSmooth(220),
+        label = "app_exit_offset_y"
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -305,8 +539,14 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
                 }
             }
     ) {
-        val urgentReminderCount = remember(uiState.reminders, uiState.reminderCheckNowMillis) {
-            ReminderEngine.countUrgentReminders(
+        val urgentTaskCount = remember(uiState.reminders, uiState.reminderCheckNowMillis) {
+            ReminderEngine.countUrgentTasks(
+                reminders = uiState.reminders,
+                nowMillis = uiState.reminderCheckNowMillis
+            )
+        }
+        val urgentDebtCount = remember(uiState.reminders, uiState.reminderCheckNowMillis) {
+            ReminderEngine.countUrgentDebtsAndReceivables(
                 reminders = uiState.reminders,
                 nowMillis = uiState.reminderCheckNowMillis
             )
@@ -314,12 +554,21 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
         val density = LocalDensity.current
         val isImeVisible = WindowInsets.ime.getBottom(density) > 0
 
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = shellScale
+                    scaleY = shellScale
+                    alpha = shellAlpha
+                    translationY = exitOffsetY.toPx()
+                }
+        ) {
             val useRail = maxWidth >= 600.dp
-            val showFloatingBottomNav = !useRail && !isImeVisible && uiState.activeTab != AppTab.Settings
+            val showFloatingBottomNav = !useRail && !isImeVisible && !uiState.isSecondaryScreen
 
             CompositionLocalProvider(
-                LocalFloatingNavBottomPadding provides if (useRail || uiState.activeTab == AppTab.Settings) {
+                LocalFloatingNavBottomPadding provides if (useRail || uiState.isSecondaryScreen) {
                     24.dp
                 } else {
                     FloatingBottomNavTotalHeight + 24.dp
@@ -340,10 +589,15 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
                     topBar = {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             PageHeader(
-                                title = uiState.activeTab.label,
-                                isSettingsScreen = uiState.activeTab == AppTab.Settings,
-                                onOpenSettings = { viewModel.selectTab(AppTab.Settings) },
-                                onNavigateBack = viewModel::navigateBackFromSettings
+                                title = uiState.currentDestination.headerTitle,
+                                isSecondaryScreen = uiState.isSecondaryScreen,
+                                onOpenMenu = viewModel::openSidebar,
+                                onNavigateBack = viewModel::navigateBack,
+                                onOpenSearch = if (uiState.currentDestination != AppDestination.GlobalSearch) {
+                                    viewModel::openGlobalSearch
+                                } else {
+                                    null
+                                }
                             )
                             AnimatedVisibility(
                                 visible = uiState.activeBannerAlert != null,
@@ -355,7 +609,11 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
                                         alert = alert,
                                         onOpenReminders = {
                                             viewModel.dismissBannerAlert()
-                                            viewModel.selectTab(AppTab.Reminders)
+                                            if (alert.reminder.jenis.isDebtOrReceivable) {
+                                                viewModel.openDebtsAndReceivables(alert.reminder.jenis)
+                                            } else {
+                                                viewModel.selectTab(AppTab.Tasks)
+                                            }
                                         },
                                         onDismiss = viewModel::dismissBannerAlert
                                     )
@@ -377,18 +635,18 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
                                     .navigationBarsPadding()
                             ) {
                                 appNavItems.forEach { item ->
-                                    val selected = uiState.activeTab == item.tab
+                                    val selected = !uiState.isSecondaryScreen && uiState.activeTab == item.tab
                                     NavigationRailItem(
                                         selected = selected,
                                         onClick = { viewModel.selectTab(item.tab) },
                                         icon = {
-                                            val showBadge = item.tab == AppTab.Reminders && urgentReminderCount > 0
+                                            val showBadge = item.tab == AppTab.Tasks && urgentTaskCount > 0
                                             BadgedBox(
                                                 badge = {
                                                     if (showBadge) {
                                                         Badge(containerColor = Color(0xFFFF3B30)) {
                                                             Text(
-                                                                text = if (urgentReminderCount > 99) "99+" else urgentReminderCount.toString(),
+                                                                text = if (urgentTaskCount > 99) "99+" else urgentTaskCount.toString(),
                                                                 color = Color.White,
                                                                 fontSize = 12.sp
                                                             )
@@ -421,76 +679,223 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
                                     .widthIn(max = 660.dp)
                                     .fillMaxWidth()
                             ) {
-                                when (uiState.activeTab) {
-                                    AppTab.Home -> HomeScreen(
-                                        uiState = uiState,
-                                        onDateChange = viewModel::updateSelectedDate,
-                                        onIncomeInputChange = viewModel::updateIncomeInput,
-                                        onDivideNowClick = viewModel::divideIncomeNow,
-                                        onCoverFromBufferClick = viewModel::coverShortfallsFromBuffer,
-                                        onOpenTodayExpenses = viewModel::openTodayExpensesInReports,
-                                        onSaveDailyExpense = viewModel::saveDailyExpense,
-                                        onRequestAiAdvice = viewModel::requestPersonalizedFinancialAdvice
-                                    )
+                                AnimatedContent(
+                                    targetState = uiState.currentDestination,
+                                    contentKey = { dest ->
+                                        when (dest) {
+                                            is AppDestination.MainTab -> "tab_${dest.tab.name}"
+                                            is AppDestination.Settings -> "settings_${dest.section.name}"
+                                            else -> dest.headerTitle
+                                        }
+                                    },
+                                    transitionSpec = {
+                                        if (isReducedMotion) {
+                                            EnterTransition.None togetherWith ExitTransition.None
+                                        } else {
+                                            val from = initialState
+                                            val to = targetState
+                                            when {
+                                                from is AppDestination.MainTab && to is AppDestination.MainTab -> {
+                                                    val forward = to.tab.ordinal >= from.tab.ordinal
+                                                    val enter = fadeIn(MotionTokens.tweenSmooth(220)) +
+                                                        slideInHorizontally(MotionTokens.tweenSmooth(220)) { w ->
+                                                            if (forward) w / 22 else -w / 22
+                                                        }
+                                                    val exit = fadeOut(MotionTokens.tweenExit(150)) +
+                                                        slideOutHorizontally(MotionTokens.tweenExit(150)) { w ->
+                                                            if (forward) -w / 28 else w / 28
+                                                        }
+                                                    enter togetherWith exit
+                                                }
+                                                !from.isSecondaryScreen && to.isSecondaryScreen -> {
+                                                    (fadeIn(MotionTokens.tweenSmooth(240)) +
+                                                        slideInHorizontally(MotionTokens.tweenSmooth(240)) { w -> w / 10 }) togetherWith
+                                                        (fadeOut(MotionTokens.tweenExit(170)) +
+                                                            slideOutHorizontally(MotionTokens.tweenExit(170)) { w -> -w / 24 })
+                                                }
+                                                from.isSecondaryScreen && !to.isSecondaryScreen -> {
+                                                    (fadeIn(MotionTokens.tweenSmooth(220)) +
+                                                        slideInHorizontally(MotionTokens.tweenSmooth(220)) { w -> -w / 16 }) togetherWith
+                                                        (fadeOut(MotionTokens.tweenExit(190)) +
+                                                            slideOutHorizontally(MotionTokens.tweenExit(190)) { w -> w / 10 })
+                                                }
+                                                else -> {
+                                                    (fadeIn(MotionTokens.tweenSmooth(220)) +
+                                                        slideInHorizontally(MotionTokens.tweenSmooth(220)) { w -> w / 14 }) togetherWith
+                                                        fadeOut(MotionTokens.tweenExit(160))
+                                                }
+                                            }
+                                        }
+                                    },
+                                    label = "main_destination_transition"
+                                ) { dest ->
+                                    when (dest) {
+                                        is AppDestination.MainTab -> when (dest.tab) {
+                                            AppTab.Home -> HomeScreen(
+                                                uiState = uiState,
+                                                onDateChange = viewModel::updateSelectedDate,
+                                                onIncomeInputChange = viewModel::updateIncomeInput,
+                                                onDivideNowClick = viewModel::divideIncomeNow,
+                                                onCoverFromBufferClick = viewModel::coverShortfallsFromBuffer,
+                                                onAllocationScrollHandled = viewModel::consumeAllocationScroll,
+                                                onSaveDailyExpense = viewModel::saveDailyExpense,
+                                                onOpenQuickExpenseAi = {
+                                                    viewModel.navigateToSidebar(AppDestination.QuickExpenseAi)
+                                                },
+                                                onOpenDailyNotes = {
+                                                    viewModel.navigateToSidebar(AppDestination.DailyNotes)
+                                                },
+                                                onSaveDailyCashClose = viewModel::saveDailyCashClose,
+                                                onDeleteDailyCashClose = viewModel::deleteDailyCashClose
+                                            )
 
-                                    AppTab.Positions -> PositionsScreen(
-                                        uiState = uiState,
-                                        onSpendConfirm = viewModel::spendFromPos,
-                                        onSavePosition = viewModel::savePosition,
-                                        onDeletePosition = viewModel::deletePosition
-                                    )
+                                            AppTab.Positions -> PositionsScreen(
+                                                uiState = uiState,
+                                                onSpendConfirm = viewModel::spendFromPos,
+                                                onSavePosition = viewModel::savePosition,
+                                                onDeletePosition = viewModel::deletePosition,
+                                                onUpdatePositionGoal = viewModel::updatePositionGoal
+                                            )
 
-                                    AppTab.Reminders -> RemindersScreen(
-                                        uiState = uiState,
-                                        onFilterChange = viewModel::setReminderFilter,
-                                        onSaveReminder = viewModel::saveReminder,
-                                        onToggleStatus = viewModel::toggleReminderStatus,
-                                        onDeleteReminder = viewModel::deleteReminder,
-                                        onRecordPayment = viewModel::recordInstallmentPayment
-                                    )
+                                            AppTab.Expenses -> ExpensesScreen(
+                                                uiState = uiState,
+                                                onSelectMonth = viewModel::selectExpenseMonth,
+                                                onExpenseTypeFilterChange = viewModel::setExpenseTypeFilter,
+                                                onExpenseSourceFilterChange = viewModel::setExpenseSourceFilter,
+                                                onExpenseCategoryFilterChange = viewModel::setExpenseCategoryFilter,
+                                                onSaveDailyExpense = viewModel::saveDailyExpense,
+                                                onDeleteDailyExpense = viewModel::deleteDailyExpense,
+                                                onOpenCategorySettings = {
+                                                    viewModel.navigateToSidebar(AppDestination.Settings(SettingsSection.Categories))
+                                                },
+                                                onSaveRecurringTemplate = viewModel::saveRecurringTemplate,
+                                                onDeleteRecurringTemplate = viewModel::deleteRecurringTemplate,
+                                                onRecordIncomeFromTemplate = viewModel::recordIncomeFromTemplate
+                                            )
 
-                                    AppTab.Reports -> ReportsScreen(
-                                        uiState = uiState,
-                                        onSelectSegment = viewModel::selectReportSegment,
-                                        onSelectPeriodMode = viewModel::setReportPeriodMode,
-                                        onShiftPeriod = viewModel::shiftReportPeriod,
-                                        onSelectWeekByDate = viewModel::selectReportWeekByDate,
-                                        onSelectMonth = viewModel::selectReportMonth,
-                                        onEditHistoryEntry = viewModel::updateHistoryEntry,
-                                        onDeleteHistoryEntry = viewModel::deleteHistoryEntry,
-                                        onDeleteExpense = viewModel::deleteExpenseEntry,
-                                        onShiftExpenseMonth = viewModel::shiftExpenseMonth,
-                                        onExpenseTypeFilterChange = viewModel::setExpenseTypeFilter,
-                                        onExpenseCategoryFilterChange = viewModel::setExpenseCategoryFilter,
-                                        onSaveDailyExpense = viewModel::saveDailyExpense,
-                                        onDeleteDailyExpense = viewModel::deleteDailyExpense
-                                    )
+                                            AppTab.Tasks -> TasksScreen(
+                                                uiState = uiState,
+                                                onFilterChange = viewModel::setReminderFilter,
+                                                onSaveReminder = viewModel::saveReminder,
+                                                onToggleStatus = viewModel::toggleReminderStatus,
+                                                onDeleteReminder = viewModel::deleteReminder
+                                            )
 
-                                    AppTab.Settings -> SettingsScreen(
-                                        uiState = uiState,
-                                        onSaveGeneralSettings = viewModel::saveGeneralSettings,
-                                        onAddExpenseCategory = viewModel::addExpenseCategory,
-                                        onRenameExpenseCategory = viewModel::renameExpenseCategory,
-                                        onDeleteExpenseCategory = viewModel::deleteExpenseCategory,
-                                        onRequestNotificationPermission = viewModel::requestNotificationPermission,
-                                        onEnableAppLock = viewModel::enableAppLock,
-                                        onDisableAppLock = viewModel::disableAppLock,
-                                        onChangeAppPin = viewModel::changeAppPin,
-                                        onSetAutoLockTimeout = viewModel::setAutoLockTimeout,
-                                        onRegisterBiometric = viewModel::registerBiometric,
-                                        onUnregisterBiometric = viewModel::unregisterBiometric,
-                                        onExportJsonClick = {
-                                            exportJsonLauncher.launch("cadangan-atur-duit-${AllocationEngine.todayIso()}.json")
-                                        },
-                                        onExportCsvClick = {
-                                            exportCsvLauncher.launch("riwayat-atur-duit-${AllocationEngine.todayIso()}.csv")
-                                        },
-                                        onImportJsonClick = {
-                                            importJsonLauncher.launch(arrayOf("application/json", "*/*"))
-                                        },
-                                        onResetAllData = viewModel::resetAllData,
-                                        onRunBuiltInTests = viewModel::runBuiltInTests
-                                    )
+                                            AppTab.Reports -> ReportsScreen(
+                                                uiState = uiState,
+                                                onSelectSegment = viewModel::selectReportSegment,
+                                                onSelectPeriodMode = viewModel::setReportPeriodMode,
+                                                onShiftPeriod = viewModel::shiftReportPeriod,
+                                                onSelectWeekByDate = viewModel::selectReportWeekByDate,
+                                                onSelectMonth = viewModel::selectReportMonth,
+                                                onEditHistoryEntry = viewModel::updateHistoryEntry,
+                                                onDeleteHistoryEntry = viewModel::deleteHistoryEntry,
+                                                onDeleteExpense = viewModel::deleteExpenseEntry,
+                                                onExportPdf = {
+                                                    exportPdfLauncher.launch(viewModel.buildSuggestedReportFilename("pdf"))
+                                                },
+                                                onExportText = {
+                                                    exportTxtLauncher.launch(viewModel.buildSuggestedReportFilename("txt"))
+                                                },
+                                                onShareText = {
+                                                    val reportText = viewModel.buildActivePeriodReportText()
+                                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                        type = "text/plain"
+                                                        putExtra(Intent.EXTRA_SUBJECT, "Laporan Atur Duit Harian")
+                                                        putExtra(Intent.EXTRA_TEXT, reportText)
+                                                    }
+                                                    context.startActivity(
+                                                        Intent.createChooser(sendIntent, "Bagikan Laporan Keuangan")
+                                                    )
+                                                },
+                                                onRequestAiAdvice = viewModel::requestPersonalizedFinancialAdvice,
+                                                onOpenAiSettings = {
+                                                    viewModel.navigateToSidebar(AppDestination.Settings(SettingsSection.AiConfig))
+                                                },
+                                                onOpenDailyCashClose = {
+                                                    viewModel.openDailyCashClose(AllocationEngine.todayIso())
+                                                }
+                                            )
+                                        }
+
+                                        AppDestination.DebtsReceivables -> DebtsReceivablesScreen(
+                                            uiState = uiState,
+                                            onSelectDebtType = viewModel::selectDebtType,
+                                            onSaveReminder = viewModel::saveReminder,
+                                            onToggleStatus = viewModel::toggleReminderStatus,
+                                            onDeleteReminder = viewModel::deleteReminder,
+                                            onRecordPayment = viewModel::recordInstallmentPayment
+                                        )
+
+                                        AppDestination.DailyNotes -> DailyNotesScreen(
+                                            uiState = uiState,
+                                            onSearchQueryChange = viewModel::setNoteSearchQuery,
+                                            onCategoryFilterChange = viewModel::setNoteCategoryFilter,
+                                            onSaveNote = viewModel::saveDailyNote,
+                                            onTogglePin = viewModel::toggleDailyNotePin,
+                                            onToggleChecklistItem = viewModel::toggleDailyNoteChecklistItem,
+                                            onDeleteNote = viewModel::deleteDailyNote,
+                                            onSendNoteToAi = viewModel::sendNoteToQuickExpenseAi
+                                        )
+
+                                        AppDestination.GlobalSearch -> GlobalSearchScreen(
+                                            uiState = uiState,
+                                            onQueryChange = viewModel::setGlobalSearchQuery,
+                                            onKindFilterChange = viewModel::setGlobalSearchKindFilter,
+                                            onResultClick = viewModel::openGlobalSearchResult
+                                        )
+
+                                        AppDestination.QuickExpenseAi -> AiQuickExpenseScreen(
+                                            uiState = uiState,
+                                            onInputTextChange = viewModel::updateAiQuickExpenseText,
+                                            onImageUriChange = viewModel::setAiQuickExpenseImageUri,
+                                            onClearAll = viewModel::clearAiQuickExpenseInput,
+                                            onAnalyze = viewModel::analyzeQuickExpense,
+                                            onToggleDraftSelected = viewModel::toggleAiDraftSelected,
+                                            onUpdateDraft = viewModel::updateAiDraft,
+                                            onRemoveDraft = viewModel::removeAiDraft,
+                                            onConfirmSingleDraft = viewModel::confirmSingleAiDraft,
+                                            onConfirmSelectedDrafts = viewModel::confirmSelectedAiDrafts,
+                                            onOpenExpensesTab = viewModel::openTodayExpenses,
+                                            onOpenAiSettings = {
+                                                viewModel.navigateToSidebar(AppDestination.Settings(SettingsSection.AiConfig))
+                                            },
+                                            onNotifyMessage = viewModel::notifyMessage
+                                        )
+
+                                        is AppDestination.Settings -> SettingsScreen(
+                                            section = dest.section,
+                                            uiState = uiState,
+                                            onSelectThemeMode = viewModel::setThemeMode,
+                                            onSelectAiConnectionMode = viewModel::setAiConnectionMode,
+                                            onSaveCustomAiApiKey = viewModel::saveCustomAiApiKey,
+                                            onClearCustomAiApiKey = viewModel::clearCustomAiApiKey,
+                                            onSelectAiModelPreset = viewModel::setAiModelSelection,
+                                            onSaveGeneralSettings = viewModel::saveGeneralSettings,
+                                            onAddExpenseCategory = viewModel::addExpenseCategory,
+                                            onRenameExpenseCategory = viewModel::renameExpenseCategory,
+                                            onUpdateExpenseCategoryLimit = viewModel::updateCategoryLimit,
+                                            onDeleteExpenseCategory = viewModel::deleteExpenseCategory,
+                                            onRequestNotificationPermission = viewModel::requestNotificationPermission,
+                                            onEnableAppLock = viewModel::enableAppLock,
+                                            onDisableAppLock = viewModel::disableAppLock,
+                                            onChangeAppPin = viewModel::changeAppPin,
+                                            onSetAutoLockTimeout = viewModel::setAutoLockTimeout,
+                                            onRegisterBiometric = viewModel::registerBiometric,
+                                            onUnregisterBiometric = viewModel::unregisterBiometric,
+                                            onExportJsonClick = {
+                                                exportJsonLauncher.launch("cadangan-atur-duit-${AllocationEngine.todayIso()}.json")
+                                            },
+                                            onExportCsvClick = {
+                                                exportCsvLauncher.launch("riwayat-atur-duit-${AllocationEngine.todayIso()}.csv")
+                                            },
+                                            onImportJsonClick = {
+                                                importJsonLauncher.launch(arrayOf("application/json", "*/*"))
+                                            },
+                                            onResetAllData = viewModel::resetAllData,
+                                            onRunBuiltInTests = viewModel::runBuiltInTests
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -498,7 +903,7 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
                 }
             }
 
-            // Navigasi bawah mengambang bergaya iOS Glassmorphism (4 tab utama)
+            // Navigasi bawah mengambang (5 tab utama)
             AnimatedVisibility(
                 visible = showFloatingBottomNav,
                 enter = fadeIn() + slideInVertically { it / 2 },
@@ -508,22 +913,125 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
                 FloatingGlassBottomNav(
                     items = appNavItems,
                     activeTab = uiState.activeTab,
-                    reminderBadgeCount = urgentReminderCount,
+                    taskBadgeCount = urgentTaskCount,
                     onSelectTab = viewModel::selectTab
                 )
             }
         }
 
-        // Layar Kunci Penuh (tampil saat dibuka atau kembali dari latar belakang sesuai opsi)
-        if (uiState.appLockState.isLocked) {
+        // Sidebar drawer di atas navigasi & konten, namun DI BAWAH LockScreenOverlay
+        Sidebar(
+            isOpen = uiState.isSidebarOpen && !uiState.appLockState.isLocked,
+            currentDestination = uiState.currentDestination,
+            hasUrgentDebtOrReceivable = urgentDebtCount > 0,
+            onClose = viewModel::closeSidebar,
+            onSelectDestination = viewModel::navigateToSidebar,
+            onOpenCashClose = {
+                viewModel.openDailyCashClose(AllocationEngine.todayIso())
+            }
+        )
+
+        val activeCashCloseDateIso = uiState.activeCashCloseDateIso
+        if (activeCashCloseDateIso != null && !uiState.appLockState.isLocked) {
+            val savedClose = remember(uiState.dailyCashCloses, activeCashCloseDateIso) {
+                uiState.dailyCashCloses.find { it.dateIso == activeCashCloseDateIso }
+            }
+            val cashSummary = remember(
+                activeCashCloseDateIso,
+                uiState.snapshot.history,
+                uiState.dailyExpenses,
+                savedClose
+            ) {
+                RecurringAndCashCloseEngine.calculateCashCloseSummary(
+                    dateIso = activeCashCloseDateIso,
+                    history = uiState.snapshot.history,
+                    dailyExpenses = uiState.dailyExpenses,
+                    openingCash = savedClose?.openingCash ?: 0L,
+                    savedClose = savedClose
+                )
+            }
+            DailyCashCloseSheet(
+                dateIso = activeCashCloseDateIso,
+                recordedIncome = cashSummary.recordedIncome,
+                personalExpense = cashSummary.personalExpense,
+                jualanExpense = cashSummary.jualanExpense,
+                existingClose = savedClose,
+                onDismiss = viewModel::dismissDailyCashClose,
+                onSave = viewModel::saveDailyCashClose,
+                onDelete = viewModel::deleteDailyCashClose
+            )
+        }
+
+        // Panduan pengguna baru (hanya muncul sekali saat pertama membuka aplikasi & tidak terkunci)
+        AnimatedVisibility(
+            visible = showOnboarding && !showLaunchIntro && !uiState.isLoading && !uiState.appLockState.isLocked && uiState.missedRemindersOnLaunch.isEmpty(),
+            enter = if (isReducedMotion) {
+                fadeIn(snap())
+            } else {
+                fadeIn(MotionTokens.tweenSmooth(240)) + scaleIn(
+                    initialScale = 0.96f,
+                    animationSpec = MotionTokens.tweenSmooth(240)
+                )
+            },
+            exit = if (isReducedMotion) {
+                fadeOut(snap())
+            } else {
+                fadeOut(MotionTokens.tweenExit(180)) + scaleOut(
+                    targetScale = 0.96f,
+                    animationSpec = MotionTokens.tweenExit(180)
+                )
+            }
+        ) {
+            OnboardingOverlay(
+                onDismiss = {
+                    onboardingStorage.markOnboardingSeen()
+                    showOnboarding = false
+                }
+            )
+        }
+
+        ExitAppConfirmationDialog(
+            visible = showExitDialog && !uiState.appLockState.isLocked && !isExitingApp,
+            onDismiss = { showExitDialog = false },
+            onConfirmExit = {
+                showExitDialog = false
+                isExitingApp = true
+            }
+        )
+
+        // Layar Kunci Penuh dengan transisi buka kunci elegan (selalu di atas konten utama)
+        AnimatedVisibility(
+            visible = uiState.appLockState.isLocked,
+            enter = if (isReducedMotion) {
+                fadeIn(snap())
+            } else {
+                fadeIn(MotionTokens.tweenSmooth(220)) + scaleIn(
+                    initialScale = 0.97f,
+                    animationSpec = MotionTokens.tweenSmooth(240)
+                )
+            },
+            exit = if (isReducedMotion) {
+                fadeOut(snap())
+            } else {
+                fadeOut(MotionTokens.tweenSmooth(260)) + scaleOut(
+                    targetScale = 1.04f,
+                    animationSpec = MotionTokens.tweenSmooth(260)
+                )
+            }
+        ) {
             LockScreenOverlay(
                 lockState = uiState.appLockState,
                 lockErrorMessage = uiState.lockErrorMessage,
                 lockoutRemainingSeconds = uiState.lockoutRemainingSeconds,
+                lockAuthMode = uiState.lockAuthMode,
                 onSubmitPin = viewModel::submitUnlockPin,
-                onBiometricClick = viewModel::unlockWithBiometric
+                onBiometricClick = viewModel::unlockWithBiometric,
+                onSwitchToPin = viewModel::switchToPinFallback
             )
         }
+
+        // Intro bermerek singkat saat pertama kali aplikasi dibuka
+        AppLaunchIntroOverlay(visible = showLaunchIntro)
     }
 }
 
@@ -563,7 +1071,7 @@ private fun InAppReminderBanner(
                 )
                 val debtInfo = if (alert.reminder.jenis.isDebtOrReceivable) {
                     val person = if (alert.reminder.namaOrang.isNotBlank()) "${alert.reminder.namaOrang} • " else ""
-                    "$person Sisa ${AllocationEngine.formatRupiah(alert.reminder.sisa)} • "
+                    "${person}Sisa ${AllocationEngine.formatRupiah(alert.reminder.sisa)} • "
                 } else {
                     ""
                 }

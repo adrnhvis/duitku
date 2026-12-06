@@ -151,6 +151,70 @@ interface AppDao {
     @Query("DELETE FROM daily_expense_notes")
     suspend fun deleteAllDailyExpenses()
 
+    // ==================== CATATAN HARIAN (NOTEPAD) ====================
+
+    @Query("SELECT * FROM daily_notes ORDER BY isPinned DESC, updatedAtMillis DESC, createdAtMillis DESC")
+    fun observeDailyNotes(): Flow<List<DailyNoteEntity>>
+
+    @Query("SELECT * FROM daily_notes ORDER BY isPinned DESC, updatedAtMillis DESC, createdAtMillis DESC")
+    suspend fun getDailyNotesOnce(): List<DailyNoteEntity>
+
+    @Query("SELECT * FROM daily_notes WHERE id = :noteId")
+    suspend fun getDailyNoteById(noteId: String): DailyNoteEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDailyNote(note: DailyNoteEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDailyNotes(notes: List<DailyNoteEntity>)
+
+    @Query("DELETE FROM daily_notes WHERE id = :noteId")
+    suspend fun deleteDailyNoteById(noteId: String)
+
+    @Query("DELETE FROM daily_notes")
+    suspend fun deleteAllDailyNotes()
+
+    // ==================== TEMPLATE RUTIN & TUTUP KAS HARIAN ====================
+
+    @Query("SELECT * FROM recurring_templates ORDER BY updatedAtMillis DESC, name ASC")
+    fun observeRecurringTemplates(): Flow<List<RecurringTemplateEntity>>
+
+    @Query("SELECT * FROM recurring_templates ORDER BY updatedAtMillis DESC, name ASC")
+    suspend fun getRecurringTemplatesOnce(): List<RecurringTemplateEntity>
+
+    @Query("SELECT * FROM recurring_templates WHERE id = :templateId")
+    suspend fun getRecurringTemplateById(templateId: String): RecurringTemplateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRecurringTemplate(template: RecurringTemplateEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRecurringTemplates(templates: List<RecurringTemplateEntity>)
+
+    @Query("DELETE FROM recurring_templates WHERE id = :templateId")
+    suspend fun deleteRecurringTemplateById(templateId: String)
+
+    @Query("DELETE FROM recurring_templates")
+    suspend fun deleteAllRecurringTemplates()
+
+    @Query("SELECT * FROM daily_cash_closes ORDER BY dateIso DESC")
+    fun observeDailyCashCloses(): Flow<List<DailyCashCloseEntity>>
+
+    @Query("SELECT * FROM daily_cash_closes ORDER BY dateIso DESC")
+    suspend fun getDailyCashClosesOnce(): List<DailyCashCloseEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDailyCashClose(record: DailyCashCloseEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDailyCashCloses(records: List<DailyCashCloseEntity>)
+
+    @Query("DELETE FROM daily_cash_closes WHERE dateIso = :dateIso")
+    suspend fun deleteDailyCashCloseByDate(dateIso: String)
+
+    @Query("DELETE FROM daily_cash_closes")
+    suspend fun deleteAllDailyCashCloses()
+
     @Transaction
     suspend fun replaceAllData(
         settings: AppSettingsEntity,
@@ -159,7 +223,10 @@ interface AppDao {
         reminders: List<ReminderEntity> = emptyList(),
         expenses: List<ExpenseEntity> = emptyList(),
         expenseCategories: List<ExpenseCategoryEntity> = emptyList(),
-        dailyExpenses: List<DailyExpenseEntity> = emptyList()
+        dailyExpenses: List<DailyExpenseEntity> = emptyList(),
+        dailyNotes: List<DailyNoteEntity> = emptyList(),
+        recurringTemplates: List<RecurringTemplateEntity> = emptyList(),
+        dailyCashCloses: List<DailyCashCloseEntity> = emptyList()
     ) {
         deleteAllHistory()
         deleteAllPositions()
@@ -167,6 +234,9 @@ interface AppDao {
         deleteAllExpenses()
         deleteAllDailyExpenses()
         deleteAllExpenseCategories()
+        deleteAllDailyNotes()
+        deleteAllRecurringTemplates()
+        deleteAllDailyCashCloses()
         upsertSettings(settings)
         upsertPositions(positions)
         if (history.isNotEmpty()) {
@@ -183,6 +253,15 @@ interface AppDao {
         }
         if (dailyExpenses.isNotEmpty()) {
             upsertDailyExpenses(dailyExpenses)
+        }
+        if (dailyNotes.isNotEmpty()) {
+            upsertDailyNotes(dailyNotes)
+        }
+        if (recurringTemplates.isNotEmpty()) {
+            upsertRecurringTemplates(recurringTemplates)
+        }
+        if (dailyCashCloses.isNotEmpty()) {
+            upsertDailyCashCloses(dailyCashCloses)
         }
     }
 }

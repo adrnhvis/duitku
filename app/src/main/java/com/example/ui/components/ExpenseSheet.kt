@@ -20,17 +20,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -45,6 +48,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -52,10 +57,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.AllocationEngine
 import com.example.domain.DailyExpenseEngine
+import com.example.domain.model.CategoryLimitAlertTone
 import com.example.domain.model.DailyExpenseRecord
 import com.example.domain.model.DailyExpenseType
 import com.example.domain.model.ExpenseCategory
+import com.example.domain.model.RecurringTemplate
 import com.example.ui.theme.LocalSemanticColors
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Komponen Bottom Sheet untuk mencatat atau mengubah Catatan Pengeluaran Harian.
@@ -69,6 +78,7 @@ fun ExpenseSheet(
     editingRecord: DailyExpenseRecord?,
     categories: List<ExpenseCategory>,
     existingRecords: List<DailyExpenseRecord>,
+    prefillTemplate: RecurringTemplate? = null,
     onDismiss: () -> Unit,
     onSave: (
         editId: String?,
@@ -90,23 +100,26 @@ fun ExpenseSheet(
     val defaultCategoryId = remember(manualCategories) {
         manualCategories.firstOrNull()?.id ?: DailyExpenseEngine.CAT_LAINNYA_ID
     }
+    val keyToken = editingRecord?.id ?: prefillTemplate?.id
 
-    var nominalDigits by remember(editingRecord?.id) {
-        mutableStateOf(editingRecord?.nominal?.takeIf { it > 0L }?.toString() ?: "")
+    var nominalDigits by remember(keyToken) {
+        val initialAmount = editingRecord?.nominal ?: prefillTemplate?.defaultAmount
+        mutableStateOf(initialAmount?.takeIf { it > 0L }?.toString() ?: "")
     }
-    var nama by remember(editingRecord?.id) {
-        mutableStateOf(editingRecord?.nama ?: "")
+    var nama by remember(keyToken) {
+        mutableStateOf(editingRecord?.nama ?: prefillTemplate?.name ?: "")
     }
-    var selectedJenis by remember(editingRecord?.id) {
+    var selectedJenis by remember(keyToken) {
+        val srcType = editingRecord?.jenis ?: prefillTemplate?.expenseType
         mutableStateOf(
-            when (editingRecord?.jenis) {
+            when (srcType) {
                 DailyExpenseType.JUALAN -> DailyExpenseType.JUALAN
                 else -> DailyExpenseType.PRIBADI
             }
         )
     }
-    var selectedKategoriId by remember(editingRecord?.id, manualCategories) {
-        val candidate = editingRecord?.kategoriId
+    var selectedKategoriId by remember(keyToken, manualCategories) {
+        val candidate = editingRecord?.kategoriId ?: prefillTemplate?.kategoriId
         mutableStateOf(
             if (candidate != null && manualCategories.any { it.id == candidate }) {
                 candidate
@@ -115,11 +128,11 @@ fun ExpenseSheet(
             }
         )
     }
-    var selectedDateIso by remember(editingRecord?.id) {
+    var selectedDateIso by remember(keyToken) {
         mutableStateOf(editingRecord?.tanggal ?: AllocationEngine.todayIso())
     }
-    var catatan by remember(editingRecord?.id) {
-        mutableStateOf(editingRecord?.catatan ?: "")
+    var catatan by remember(keyToken) {
+        mutableStateOf(editingRecord?.catatan ?: prefillTemplate?.note ?: "")
     }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
@@ -419,6 +432,96 @@ fun ExpenseSheet(
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("expense_category_chip_${cat.id}")
+                        )
+                    }
+                }
+            }
+
+            val selectedCategoryObj = categoryById[selectedKategoriId]
+            val candidateNominal = nominalDigits.toLongOrNull() ?: 0L
+            val limitPreview = remember(selectedCategoryObj, existingRecords, candidateNominal, selectedDateIso, editingRecord?.id) {
+                if (selectedCategoryObj != null && selectedCategoryObj.hasActiveLimit) {
+                    DailyExpenseEngine.previewCategoryLimitStatus(
+                        category = selectedCategoryObj,
+                        records = existingRecords,
+                        candidateAmount = candidateNominal,
+                        candidateDateIso = selectedDateIso,
+                        editingRecordId = editingRecord?.id
+                    )
+                } else {
+                    null
+                }
+            }
+            if (limitPreview != null) {
+                val (bg, border, fg) = when (limitPreview.tone) {
+                    CategoryLimitAlertTone.EXCEEDED -> Triple(sem.dangerContainer, sem.dangerBorder, sem.onDangerContainer)
+                    CategoryLimitAlertTone.WARNING -> Triple(sem.warningContainer, sem.warningBorder, sem.onWarningContainer)
+                    CategoryLimitAlertTone.SAFE -> Triple(
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        sem.cardBorder,
+                        MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                val barColor = when (limitPreview.tone) {
+                    CategoryLimitAlertTone.EXCEEDED -> sem.danger
+                    CategoryLimitAlertTone.WARNING -> sem.warning
+                    CategoryLimitAlertTone.SAFE -> MaterialTheme.colorScheme.primary
+                }
+                val statusMsg = when (limitPreview.tone) {
+                    CategoryLimitAlertTone.EXCEEDED ->
+                        "Melewati batas ${limitPreview.period.label.lowercase()} sebesar ${AllocationEngine.formatRupiah(abs(limitPreview.remainingAmount))}"
+                    CategoryLimitAlertTone.WARNING ->
+                        "Mendekati batas (${limitPreview.progressPercent.roundToInt()}%) • sisa ${AllocationEngine.formatRupiah(limitPreview.remainingAmount)}"
+                    CategoryLimitAlertTone.SAFE ->
+                        "Sisa batas ${limitPreview.period.label.lowercase()}: ${AllocationEngine.formatRupiah(limitPreview.remainingAmount)}"
+                }
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = bg,
+                    border = BorderStroke(1.dp, border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("expense_sheet_limit_preview")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (limitPreview.tone != CategoryLimitAlertTone.SAFE) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WarningAmber,
+                                    contentDescription = null,
+                                    tint = fg,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+                            Text(
+                                text = statusMsg,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = fg,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { (limitPreview.progressPercent / 100.0).toFloat().coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(999.dp)),
+                            color = barColor,
+                            trackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                            strokeCap = StrokeCap.Round,
+                            gapSize = 0.dp,
+                            drawStopIndicator = {}
+                        )
+                        Text(
+                            text = "${limitPreview.referenceLabel}: ${AllocationEngine.formatRupiah(limitPreview.spentAmount)} / ${AllocationEngine.formatRupiah(limitPreview.limitAmount)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = fg.copy(alpha = 0.85f)
                         )
                     }
                 }

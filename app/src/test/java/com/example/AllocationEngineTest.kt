@@ -439,4 +439,137 @@ class AllocationEngineTest {
         // Memanggil ulang pada data yang sudah rapi tidak melakukan perubahan apa pun
         assertEquals(null, AllocationEngine.reconcileLegacyMultiEntryDatesIfNeeded(reconciled))
     }
+
+    @Test
+    fun `isObligationPriorityPos matches priority 1 and 2 regular positions only`() {
+        assertTrue(AllocationEngine.isObligationPriorityPos("pos-1", 1))
+        assertTrue(AllocationEngine.isObligationPriorityPos("pos-2", 2))
+        assertFalse(AllocationEngine.isObligationPriorityPos("pos-3", 3))
+        assertFalse(AllocationEngine.isObligationPriorityPos("pos-4", null))
+        assertFalse(AllocationEngine.isObligationPriorityPos(AllocationEngine.BUFFER_POS_ID, 1))
+        assertFalse(AllocationEngine.isObligationPriorityPos(AllocationEngine.JAJAN_POS_ID, 2))
+    }
+
+    @Test
+    fun `negative balances from overspending are preserved across income add edit and delete`() {
+        var snap = AllocationEngine.createDefaultSnapshot()
+        val day1 = "2026-12-01"
+        val day2 = "2026-12-02"
+
+        // Hari 1: pemasukan Rp 45.000 -> pos-1 = 10.000, buffer = 5.000, jajan = 5.000
+        val e1 = DailyHistoryEntry("tx-1", day1, 45_000L, AllocationEngine.emptyAllocationResult(snap.totalTarget), 1000L)
+        val (s1, m1) = AllocationEngine.recalculateDateAllocation(snap, day1, listOf(e1))
+        snap = s1.copy(history = m1)
+
+        // Simulasikan Catat Pemakaian melebihi saldo (menjadi minus) pada pos-1, Penyangga, dan Jajan
+        snap = snap.copy(
+            positions = snap.positions.map {
+                if (it.id == "pos-1") it.copy(balance = -5_000L) else it
+            },
+            bufferBalance = -3_000L,
+            jajanBalance = -2_000L
+        )
+
+        // Tambah pemasukan di Hari 2 sebesar Rp 10.000 (hanya mengisi pos-1 Rp 10.000; delta buffer=0, delta jajan=0)
+        val e2 = DailyHistoryEntry("tx-2", day2, 10_000L, AllocationEngine.emptyAllocationResult(snap.totalTarget), 2000L)
+        val (s2, m2) = AllocationEngine.recalculateDateAllocation(snap, day2, listOf(e2))
+        snap = s2.copy(history = snap.history + m2)
+
+        assertEquals(5_000L, snap.positions.first { it.id == "pos-1" }.balance)
+        assertEquals(-3_000L, snap.bufferBalance)
+        assertEquals(-2_000L, snap.jajanBalance)
+
+        // Hapus pemasukan Hari 2 -> saldo pos-1 kembali ke -5.000 (tidak boleh terkunci jadi 0)
+        val (s3, m3) = AllocationEngine.recalculateDateAllocation(snap, day2, emptyList())
+        snap = s3.copy(history = snap.history.filter { it.dateIso != day2 } + m3)
+
+        assertEquals(-5_000L, snap.positions.first { it.id == "pos-1" }.balance)
+        assertEquals(-3_000L, snap.bufferBalance)
+        assertEquals(-2_000L, snap.jajanBalance)
+    }
+
+    @Test
+    fun `revertAllocation preserves negative balances when overspending occurred`() {
+        val base = AllocationEngine.createDefaultSnapshot()
+        val day1 = AllocationEngine.allocateIncome(
+            income = 45_000L,
+            totalTarget = base.totalTarget,
+            bufferRatio = base.bufferRatio,
+            positions = base.positions
+        )
+        val afterDay1 = AllocationEngine.applyAllocation(base, day1)
+
+        // Simulasikan pengeluaran melebihi saldo (saldo pos-1 menjadi Rp 2.000 setelah dipakai Rp 8.000, buffer Rp 1.000, jajan Rp 1.000)
+        val afterSpend = afterDay1.copy(
+            positions = afterDay1.positions.map {
+                if (it.id == "pos-1") it.copy(balance = 2_000L) else it
+            },
+            bufferBalance = 1_000L,
+            jajanBalance = 1_000L
+        )
+
+        val reverted = AllocationEngine.revertAllocation(afterSpend, day1)
+        assertEquals(-8_000L, reverted.positions.first { it.id == "pos-1" }.balance)
+        assertEquals(-4_000L, reverted.bufferBalance)
+        assertEquals(-4_000L, reverted.jajanBalance)
+    }
+
+    @Test
+    fun `backup position and date validators reject NaN, negative, overflowing percent, and sanitize invalid dates`() {
+        val valid = AllocationEngine.validateBackupPosition(
+            id = " pos-1 ",
+            name = " Tabungan ",
+            percent = 40.0,
+            priority = 0,
+            balance = -2_000L,
+            shortfall = -500L,
+            goalBalance = 0L
+        )
+        assertEquals("pos-1", valid.id)
+        assertEquals("Tabungan", valid.name)
+        assertEquals(1, valid.priority)
+        assertEquals(-2_000L, valid.balance)
+        assertEquals(0L, valid.shortfall)
+        assertEquals(null, valid.goalBalance)
+
+        // Invalid percentages (NaN, Infinity, 0, negative, >100) and blank ID/name must throw
+        val invalidInputs = listOf(
+            Triple("p1", "Valid", Double.NaN),
+            Triple("p1", "Valid", Double.POSITIVE_INFINITY),
+            Triple("p1", "Valid", 0.0),
+            Triple("p1", "Valid", -10.0),
+            Triple("p1", "Valid", 101.0),
+            Triple(" ", "Valid", 10.0),
+            Triple("p1", " ", 10.0)
+        )
+        invalidInputs.forEach { (id, name, pct) ->
+            var threw = false
+            try {
+                AllocationEngine.validateBackupPosition(id, name, pct, 1, 0L, 0L, null)
+            } catch (_: IllegalArgumentException) {
+                threw = true
+            }
+            assertTrue("Expected failure for ($id, $name, $pct)", threw)
+        }
+
+        // Total percent > 100.05 must throw, while <= 100.0 succeeds
+        AllocationEngine.validateBackupPositionsTotalPercent(
+            listOf(valid, valid.copy(id = "pos-2", percent = 60.0))
+        )
+        var threwOverflow = false
+        try {
+            AllocationEngine.validateBackupPositionsTotalPercent(
+                listOf(valid.copy(percent = 60.0), valid.copy(id = "pos-2", percent = 41.0))
+            )
+        } catch (_: IllegalArgumentException) {
+            threwOverflow = true
+        }
+        assertTrue(threwOverflow)
+
+        // Date sanitization
+        assertEquals("2026-12-03", AllocationEngine.sanitizeIsoDateOrFallback(" 2026-12-03 ", "2026-01-01"))
+        assertEquals("2026-01-01", AllocationEngine.sanitizeIsoDateOrFallback("2026-02-31", "2026-01-01"))
+        assertEquals("2026-01-01", AllocationEngine.sanitizeIsoDateOrFallback("bad-date", "2026-01-01"))
+    }
 }
+
