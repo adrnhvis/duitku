@@ -1,4 +1,3 @@
-
 name: Build Duitku APK
 
 on:
@@ -29,11 +28,12 @@ jobs:
         with:
           packages: ''
 
-      - name: Install Android SDK
+      - name: Install Android SDK packages
         run: |
           sdkmanager --install \
-            "platforms;android-36-ext1" \
-            "build-tools;36.0.0"
+            "platforms;android-36.1" \
+            "build-tools;36.1.0" \
+            "platform-tools"
 
       - name: Grant Gradle permission
         run: chmod +x gradlew
@@ -48,4 +48,3 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 7
-          
