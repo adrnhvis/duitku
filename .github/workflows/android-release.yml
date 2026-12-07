@@ -1,4 +1,4 @@
-name: Build Duitku Release APK
+name: Build Duitku Release ZIP
 
 on:
   workflow_dispatch:
@@ -9,7 +9,7 @@ on:
         default: "1.0.1"
         type: string
       version_code:
-        description: "Android versionCode (harus lebih besar dari rilis sebelumnya)"
+        description: "Android versionCode (harus lebih besar dari versi sebelumnya)"
         required: true
         default: "2"
         type: string
@@ -17,11 +17,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: duitku-release-build
+  cancel-in-progress: false
+
 jobs:
   release:
-    name: Build signed release APK
+    name: Build signed APK and package ZIP
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
 
     steps:
       - name: Checkout repository
@@ -32,7 +36,8 @@ jobs:
           VERSION_NAME: ${{ inputs.version_name }}
           VERSION_CODE: ${{ inputs.version_code }}
         run: |
-          if ! [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          set -euo pipefail
+          if ! [[ "$VERSION_NAME" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]]; then
             echo "version_name must use semantic version format, for example 1.0.1"
             exit 1
           fi
@@ -57,14 +62,19 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ]; then
-            echo "Missing required secrets: KEYSTORE_BASE64 and/or STORE_PASSWORD"
+            echo "Missing required GitHub Secrets: KEYSTORE_BASE64 and/or STORE_PASSWORD"
             exit 1
           fi
+
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/my-upload-key.jks"
           test -s "$RUNNER_TEMP/my-upload-key.jks"
-          keytool -list -keystore "$RUNNER_TEMP/my-upload-key.jks" \
-            -storepass "$STORE_PASSWORD" -alias upload >/dev/null
-          echo "Release keystore and alias 'upload' validated."
+
+          keytool -list \\
+            -keystore "$RUNNER_TEMP/my-upload-key.jks" \\
+            -storepass "$STORE_PASSWORD" \\
+            -alias upload >/dev/null
+
+          echo "Release keystore validated. Alias: upload"
 
       - name: Build signed Release APK
         env:
@@ -76,30 +86,43 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$KEY_PASSWORD" ]; then
-            echo "Missing required secret: KEY_PASSWORD"
+            echo "Missing required GitHub Secret: KEY_PASSWORD"
             exit 1
           fi
+
           chmod +x gradlew
           ./gradlew :app:assembleRelease --stacktrace
 
-      - name: Prepare downloadable APK
+      - name: Package release ZIP
         env:
           VERSION_NAME: ${{ inputs.version_name }}
         run: |
           set -euo pipefail
           mkdir -p dist
+
           APK_PATH="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' | head -n 1)"
           if [ -z "$APK_PATH" ]; then
             echo "Release APK was not generated."
             exit 1
           fi
-          cp "$APK_PATH" "dist/Atur-Duit-Harian-v${VERSION_NAME}.apk"
-          sha256sum "dist/Atur-Duit-Harian-v${VERSION_NAME}.apk" > "dist/SHA256SUMS.txt"
 
-      - name: Upload downloadable ZIP artifact
+          APK_NAME="Atur-Duit-Harian-v${VERSION_NAME}.apk"
+          ZIP_NAME="Atur-Duit-Harian-v${VERSION_NAME}.zip"
+
+          cp "$APK_PATH" "dist/$APK_NAME"
+          (
+            cd dist
+            sha256sum "$APK_NAME" > SHA256SUMS.txt
+            zip -9 "$ZIP_NAME" "$APK_NAME" SHA256SUMS.txt
+          )
+
+          echo "Release package created:"
+          ls -lh "dist/$ZIP_NAME"
+
+      - name: Upload final ZIP artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Atur-Duit-Harian-v${{ inputs.version_name }}-APK-ZIP
-          path: dist/*
+          name: Atur-Duit-Harian-v${{ inputs.version_name }}-Release-ZIP
+          path: dist/Atur-Duit-Harian-v${{ inputs.version_name }}.zip
           if-no-files-found: error
           retention-days: 14
