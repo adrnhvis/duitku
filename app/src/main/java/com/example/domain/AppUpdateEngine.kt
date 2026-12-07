@@ -8,7 +8,9 @@ data class GitHubReleaseInfo(
     val htmlUrl: String,
     val apkDownloadUrl: String?,
     val apkFileName: String?,
-    val publishedAt: String = ""
+    val publishedAt: String = "",
+    val isPreRelease: Boolean = false,
+    val apkSizeBytes: Long? = null
 ) {
     val preferredDownloadUrl: String
         get() = apkDownloadUrl?.takeIf { it.isNotBlank() } ?: htmlUrl
@@ -19,6 +21,9 @@ data class GitHubReleaseInfo(
  * dan perbandingan versi SemVer tanpa ketergantungan framework Android atau org.json.
  */
 object AppUpdateEngine {
+
+    const val DEFAULT_REPO_SLUG = "adrnhvis/duitku"
+    const val DEFAULT_RELEASES_PAGE_URL = "https://github.com/adrnhvis/duitku/releases"
 
     private val SLUG_SEGMENT_REGEX = Regex("^[A-Za-z0-9_.-]+$")
 
@@ -66,47 +71,85 @@ object AppUpdateEngine {
         if (jsonString.isBlank()) return null
         return runCatching {
             val root = SimpleJsonParser(jsonString).parseValue() as? Map<*, *> ?: return null
-            val tagName = (root["tag_name"] as? String)?.trim().orEmpty()
-            val htmlUrl = (root["html_url"] as? String)?.trim().orEmpty()
-            if (tagName.isEmpty() || htmlUrl.isEmpty()) return null
+            parseReleaseMap(root)
+        }.getOrNull()
+    }
 
-            val isDraft = root["draft"] as? Boolean ?: false
-            if (isDraft) return null
+    /**
+     * Mem-parse JSON array respons endpoint `/repos/{owner}/{repo}/releases`,
+     * mengambil rilis non-draft terbaru (termasuk pre-release jika belum ada rilis stabil).
+     */
+    fun parseGitHubReleaseListJson(jsonString: String): GitHubReleaseInfo? {
+        if (jsonString.isBlank()) return null
+        return runCatching {
+            val entries = SimpleJsonParser(jsonString).parseValue() as? List<*> ?: return null
+            for (item in entries) {
+                val map = item as? Map<*, *> ?: continue
+                val parsed = parseReleaseMap(map)
+                if (parsed != null) return@runCatching parsed
+            }
+            null
+        }.getOrNull()
+    }
 
-            val rawName = (root["name"] as? String)?.trim().orEmpty()
-            val title = rawName.ifEmpty { tagName }
-            val body = (root["body"] as? String)?.trim().orEmpty()
-            val publishedAt = (root["published_at"] as? String)?.trim().orEmpty()
+    private fun parseReleaseMap(root: Map<*, *>): GitHubReleaseInfo? {
+        val tagName = (root["tag_name"] as? String)?.trim().orEmpty()
+        val htmlUrl = (root["html_url"] as? String)?.trim().orEmpty()
+        if (tagName.isEmpty() || htmlUrl.isEmpty()) return null
 
-            var apkUrl: String? = null
-            var apkName: String? = null
-            val assets = root["assets"] as? List<*>
-            if (assets != null) {
-                for (entry in assets) {
-                    val asset = entry as? Map<*, *> ?: continue
-                    val name = (asset["name"] as? String)?.trim().orEmpty()
-                    val downloadUrl = (asset["browser_download_url"] as? String)?.trim().orEmpty()
-                    if (name.endsWith(".apk", ignoreCase = true) &&
-                        downloadUrl.startsWith("https://", ignoreCase = true)
-                    ) {
-                        apkUrl = downloadUrl
-                        apkName = name
-                        break
-                    }
+        val isDraft = root["draft"] as? Boolean ?: false
+        if (isDraft) return null
+
+        val isPreRelease = root["prerelease"] as? Boolean ?: false
+        val rawName = (root["name"] as? String)?.trim().orEmpty()
+        val title = rawName.ifEmpty { tagName }
+        val body = (root["body"] as? String)?.trim().orEmpty()
+        val publishedAt = (root["published_at"] as? String)?.trim().orEmpty()
+
+        var apkUrl: String? = null
+        var apkName: String? = null
+        var apkSize: Long? = null
+        val assets = root["assets"] as? List<*>
+        if (assets != null) {
+            for (entry in assets) {
+                val asset = entry as? Map<*, *> ?: continue
+                val name = (asset["name"] as? String)?.trim().orEmpty()
+                val downloadUrl = (asset["browser_download_url"] as? String)?.trim().orEmpty()
+                if (name.endsWith(".apk", ignoreCase = true) &&
+                    downloadUrl.startsWith("https://", ignoreCase = true)
+                ) {
+                    apkUrl = downloadUrl
+                    apkName = name
+                    apkSize = (asset["size"] as? Number)?.toLong()?.takeIf { it > 0L }
+                    break
                 }
             }
+        }
 
-            GitHubReleaseInfo(
-                tagName = tagName,
-                versionName = stripVersionPrefix(tagName),
-                title = title,
-                changelog = body,
-                htmlUrl = htmlUrl,
-                apkDownloadUrl = apkUrl,
-                apkFileName = apkName,
-                publishedAt = publishedAt
-            )
-        }.getOrNull()
+        return GitHubReleaseInfo(
+            tagName = tagName,
+            versionName = stripVersionPrefix(tagName),
+            title = title,
+            changelog = body,
+            htmlUrl = htmlUrl,
+            apkDownloadUrl = apkUrl,
+            apkFileName = apkName,
+            publishedAt = publishedAt,
+            isPreRelease = isPreRelease,
+            apkSizeBytes = apkSize
+        )
+    }
+
+    fun formatBytesReadable(bytes: Long): String {
+        if (bytes <= 0L) return "0 KB"
+        val kb = bytes / 1024.0
+        if (kb < 1024.0) {
+            return "${kb.toInt().coerceAtLeast(1)} KB"
+        }
+        val mbTimesTen = ((bytes / (1024.0 * 1024.0)) * 10.0).toInt()
+        val whole = mbTimesTen / 10
+        val tenth = mbTimesTen % 10
+        return "$whole.$tenth MB"
     }
 
     /**

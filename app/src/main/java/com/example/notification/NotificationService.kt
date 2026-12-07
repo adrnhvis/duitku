@@ -11,6 +11,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import com.example.MainActivity
 import com.example.R
 import com.example.domain.AllocationEngine
@@ -155,7 +156,7 @@ class AndroidNotificationPlatformAdapter(
     override fun saveSentKeys(keys: Set<String>) {
         // Batasi agar tidak membengkak tanpa batas (simpan 500 kunci terbaru)
         val trimmed = if (keys.size > 500) keys.toList().takeLast(500).toSet() else keys.toSet()
-        prefs.edit().putStringSet(KEY_SENT_TRIGGERS, trimmed).apply()
+        prefs.edit { putStringSet(KEY_SENT_TRIGGERS, trimmed) }
     }
 
     companion object {

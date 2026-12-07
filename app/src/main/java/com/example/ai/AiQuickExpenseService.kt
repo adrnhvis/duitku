@@ -12,8 +12,6 @@ import com.example.domain.DailyExpenseEngine
 import com.example.domain.ReminderEngine
 import com.example.domain.model.DailyExpenseType
 import com.example.domain.model.ExpenseCategory
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.content
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -330,43 +328,6 @@ class FirebaseAiQuickExpenseService(
     private val aiConfigStorage: AiConfigStorage = InMemoryAiConfigStorage()
 ) : AiQuickExpenseProvider {
 
-    private val extractionSchema = Schema.obj(
-        properties = mapOf(
-            "summaryNote" to Schema.string(
-                description = "Ringkasan singkat 1 kalimat atas struk atau catatan pengeluaran yang dibaca."
-            ),
-            "items" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "nama" to Schema.string(
-                            description = "Nama pengeluaran singkat dan jelas."
-                        ),
-                        "nominal" to Schema.integer(
-                            description = "Nominal pengeluaran dalam Rupiah bulat positif."
-                        ),
-                        "jenis" to Schema.enumeration(
-                            values = listOf("pribadi", "jualan"),
-                            description = "Jenis pengeluaran: pribadi atau jualan."
-                        ),
-                        "kategoriId" to Schema.string(
-                            description = "ID kategori dari daftar kategori pengguna."
-                        ),
-                        "tanggalIso" to Schema.string(
-                            description = "Tanggal transaksi format YYYY-MM-DD."
-                        ),
-                        "catatan" to Schema.string(
-                            description = "Catatan tambahan singkat seperti nama toko atau kuantitas.",
-                            nullable = true
-                        )
-                    ),
-                    optionalProperties = listOf("catatan")
-                ),
-                description = "Daftar draf pengeluaran yang berhasil diekstrak."
-            )
-        ),
-        optionalProperties = listOf("summaryNote")
-    )
-
     private val restExtractionSchema = RestSchemaNode.Obj(
         properties = mapOf(
             "summaryNote" to RestSchemaNode.Str(
@@ -409,39 +370,17 @@ class FirebaseAiQuickExpenseService(
             todayIso = todayIso
         )
         val config = aiConfigStorage.loadConfig()
-
-        val jsonText = if (config.connectionMode == AiConnectionMode.CUSTOM_API_KEY) {
-            val encodedImage = receiptBitmap?.let { GeminiRestClient.encodeBitmapToJpegBase64(it) }
-            GeminiRestClient.generateJson(
-                apiKey = aiConfigStorage.loadCustomApiKey(),
-                modelId = config.resolvedModelId(),
-                prompt = prompt,
-                schema = restExtractionSchema,
-                maxOutputTokens = MAX_OUTPUT_TOKENS,
-                imageBase64Jpeg = encodedImage
-            )
-        } else {
-            val inputContent = content {
-                if (receiptBitmap != null) {
-                    image(receiptBitmap)
-                }
-                text(prompt)
-            }
-            AiModelRunner.generateFirebaseJsonStream(
-                preset = config.modelPreset,
-                schema = extractionSchema,
-                maxOutputTokens = MAX_OUTPUT_TOKENS
-            ) { activeModel ->
-                val buffer = StringBuilder()
-                activeModel.generateContentStream(inputContent).collect { chunk ->
-                    val delta = chunk.text
-                    if (!delta.isNullOrEmpty()) {
-                        buffer.append(delta)
-                    }
-                }
-                buffer.toString()
-            }
-        }
+        val encodedImage = receiptBitmap?.let { GeminiRestClient.encodeBitmapToJpegBase64(it) }
+        val jsonText = GeminiRestClient.generateJson(
+            baseUrl = config.normalizedBaseUrl,
+            apiFormat = config.apiFormat,
+            apiKey = aiConfigStorage.loadCustomApiKey(),
+            modelId = config.resolvedModelId(),
+            prompt = prompt,
+            schema = restExtractionSchema,
+            maxOutputTokens = MAX_OUTPUT_TOKENS,
+            imageBase64Jpeg = encodedImage
+        )
 
         if (jsonText.isBlank()) {
             throw IllegalStateException("Model AI mengembalikan respons kosong.")

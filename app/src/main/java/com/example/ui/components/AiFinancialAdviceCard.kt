@@ -73,6 +73,7 @@ fun AiFinancialAdviceCard(
     adviceState: AiAdviceUiState,
     expenseCount: Int,
     onRequestAdvice: () -> Unit,
+    isAiConfigured: Boolean = true,
     activeAiSummary: String? = null,
     onOpenAiSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -136,34 +137,68 @@ fun AiFinancialAdviceCard(
 
         when (adviceState) {
             is AiAdviceUiState.Idle -> {
-                Text(
-                    text = if (expenseCount > 0) {
-                        "Tersedia $expenseCount catatan pengeluaran di perangkat. Ketuk tombol di bawah untuk mendapatkan 3 tips harian yang sesuai kondisi kasmu."
-                    } else {
-                        "Belum ada pengeluaran tercatat. AI tetap bisa menyusun tips awal berdasarkan target harian dan daftar posmu."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-                FilledTonalButton(
-                    onClick = onRequestAdvice,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("request_ai_advice_button"),
-                    shape = MaterialTheme.shapes.small
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
+                if (!isAiConfigured) {
+                    AlertBanner(
+                        tone = BannerTone.Warning,
+                        modifier = Modifier.testTag("advice_missing_ai_config_banner")
+                    ) {
+                        Text(
+                            text = "Isi API Key, Base URL, dan pilih model terlebih dahulu agar Saran Keuangan AI dapat dijalankan.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    if (onOpenAiSettings != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = onOpenAiSettings,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("advice_setup_ai_button"),
+                            shape = MaterialTheme.shapes.small
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Buka Konfigurasi AI",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+                } else {
                     Text(
-                        text = "Minta Saran Hari Ini",
-                        style = MaterialTheme.typography.labelLarge
+                        text = if (expenseCount > 0) {
+                            "Tersedia $expenseCount catatan pengeluaran di perangkat. Ketuk tombol di bawah untuk mendapatkan 3 tips harian yang sesuai kondisi kasmu."
+                        } else {
+                            "Belum ada pengeluaran tercatat. AI tetap bisa menyusun tips awal berdasarkan target harian dan daftar posmu."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    FilledTonalButton(
+                        onClick = onRequestAdvice,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("request_ai_advice_button"),
+                        shape = MaterialTheme.shapes.small
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Minta Saran Hari Ini",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
                 }
             }
 

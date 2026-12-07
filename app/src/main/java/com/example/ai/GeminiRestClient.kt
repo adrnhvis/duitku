@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
 
@@ -33,14 +34,62 @@ sealed interface RestSchemaNode {
     ) : RestSchemaNode
 }
 
+/**
+ * Klien REST multi-penyedia untuk Gemini, OpenAI-compatible (OpenAI, OpenRouter, DeepSeek, Groq, proxy),
+ * dan Anthropic Claude, termasuk fitur import daftar model dari endpoint `/models`.
+ */
 object GeminiRestClient {
 
-    private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 45_000
-    private const val TOTAL_TIMEOUT_MS = 50_000L
+    private const val TOTAL_TIMEOUT_MS = 55_000L
+    private const val MODELS_TIMEOUT_MS = 25_000L
+    private const val ANTHROPIC_VERSION = "2023-06-01"
+
+    suspend fun fetchAvailableModels(
+        baseUrl: String,
+        apiFormat: AiApiFormat,
+        apiKey: String
+    ): List<ImportedAiModel> {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            throw AiFormattedException(
+                AiErrorInfo(
+                    userMessage = "API Key AI belum diisi. Masukkan API Key terlebih dahulu sebelum import model.",
+                    technicalDetail = "Jenis: MissingApiKey\nPenyebab: API key kosong saat mencoba import daftar model."
+                )
+            )
+        }
+        val validatedUrl = AiConfig.validateBaseUrl(baseUrl).getOrElse { err ->
+            throw AiFormattedException(
+                AiErrorInfo(
+                    userMessage = err.message ?: "Base URL tidak valid.",
+                    technicalDetail = "Base URL: $baseUrl\nJenis: InvalidBaseUrl"
+                )
+            )
+        }
+        val resolvedFormat = AiConfig.resolveApiFormat(validatedUrl, apiFormat)
+        val endpointUrl = buildModelsUrl(validatedUrl, resolvedFormat)
+
+        val bodyText = withTimeout(MODELS_TIMEOUT_MS) {
+            withContext(Dispatchers.IO) {
+                executeGet(
+                    urlString = endpointUrl,
+                    headers = buildAuthHeaders(resolvedFormat, cleanKey)
+                )
+            }
+        }
+
+        val models = parseModelsResponse(bodyText, resolvedFormat)
+        if (models.isEmpty()) {
+            throw IllegalStateException("Server tidak mengembalikan daftar model yang bisa digunakan untuk format ${resolvedFormat.label}.")
+        }
+        return models
+    }
 
     suspend fun generateJson(
+        baseUrl: String = AiConfig.DEFAULT_GEMINI_BASE_URL,
+        apiFormat: AiApiFormat = AiApiFormat.AUTO,
         apiKey: String,
         modelId: String,
         prompt: String,
@@ -52,54 +101,293 @@ object GeminiRestClient {
         if (cleanKey.isEmpty()) {
             throw AiFormattedException(
                 AiErrorInfo(
-                    userMessage = "API Key Gemini Anda belum diisi. Masukkan key di Pengaturan > Konfigurasi AI atau pilih mode Bawaan Firebase.",
-                    technicalDetail = "Sumber: API Key Gemini Sendiri | Model: $modelId\nJenis: MissingCustomApiKey\nPenyebab: Nilai API key kustom kosong di penyimpanan perangkat."
+                    userMessage = "API Key AI belum diatur. Isi Base URL, API Key, dan pilih model di Pengaturan > Konfigurasi AI.",
+                    technicalDetail = "Jenis: MissingCustomApiKey\nPenyebab: Nilai API key kosong di penyimpanan perangkat."
                 )
             )
         }
 
-        val cleanModel = modelId.trim().ifEmpty { AiModelPreset.FLASH_LITE.modelId }
-        val payload = buildRequestPayload(
-            prompt = prompt,
-            schema = schema,
-            maxOutputTokens = maxOutputTokens,
-            imageBase64Jpeg = imageBase64Jpeg
-        )
+        val cleanModel = modelId.trim()
+        if (cleanModel.isEmpty()) {
+            throw AiFormattedException(
+                AiErrorInfo(
+                    userMessage = "Model AI belum dipilih. Klik Import Model atau ketik ID model di Pengaturan > Konfigurasi AI.",
+                    technicalDetail = "Jenis: MissingModelId\nPenyebab: ID model aktif kosong."
+                )
+            )
+        }
+
+        val validatedUrl = AiConfig.validateBaseUrl(baseUrl).getOrElse { err ->
+            throw AiFormattedException(
+                AiErrorInfo(
+                    userMessage = err.message ?: "Base URL tidak valid.",
+                    technicalDetail = "Base URL: $baseUrl\nJenis: InvalidBaseUrl"
+                )
+            )
+        }
+
+        val resolvedFormat = AiConfig.resolveApiFormat(validatedUrl, apiFormat)
+        val endpointUrl = buildGenerateUrl(validatedUrl, resolvedFormat, cleanModel)
+        val headers = buildAuthHeaders(resolvedFormat, cleanKey)
 
         return withTimeout(TOTAL_TIMEOUT_MS) {
             withContext(Dispatchers.IO) {
-                val encodedModel = URLEncoder.encode(cleanModel, "UTF-8")
-                val url = URL("$BASE_URL/$encodedModel:generateContent")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                    setRequestProperty("x-goog-api-key", cleanKey)
-                }
-                try {
-                    conn.outputStream.use { out ->
-                        out.write(payload.toByteArray(Charsets.UTF_8))
-                    }
-                    val statusCode = conn.responseCode
-                    val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
-                    val bodyText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-
-                    if (statusCode !in 200..299) {
-                        val (errStatus, errMsg) = parseErrorPayload(bodyText)
-                        throw RestApiHttpException(
-                            httpCode = statusCode,
-                            apiStatus = errStatus,
-                            message = errMsg.ifBlank { "HTTP $statusCode dari Gemini API" }
+                when (resolvedFormat) {
+                    AiApiFormat.GEMINI, AiApiFormat.AUTO -> {
+                        val strictPayload = buildRequestPayload(
+                            prompt = prompt,
+                            schema = schema,
+                            maxOutputTokens = maxOutputTokens,
+                            imageBase64Jpeg = imageBase64Jpeg,
+                            includeResponseSchema = true
                         )
+                        try {
+                            val response = executePost(endpointUrl, headers, strictPayload)
+                            extractTextFromResponse(response, AiApiFormat.GEMINI)
+                        } catch (e: RestApiHttpException) {
+                            if (shouldRetryWithoutStrictJsonSchema(e)) {
+                                val fallbackPrompt = buildPromptWithJsonInstruction(prompt, schema)
+                                val relaxedPayload = buildRequestPayload(
+                                    prompt = fallbackPrompt,
+                                    schema = schema,
+                                    maxOutputTokens = maxOutputTokens,
+                                    imageBase64Jpeg = imageBase64Jpeg,
+                                    includeResponseSchema = false
+                                )
+                                val response = executePost(endpointUrl, headers, relaxedPayload)
+                                extractTextFromResponse(response, AiApiFormat.GEMINI)
+                            } else {
+                                throw e
+                            }
+                        }
                     }
-                    extractTextFromResponse(bodyText)
-                } finally {
-                    conn.disconnect()
+
+                    AiApiFormat.OPENAI_COMPATIBLE -> {
+                        val payloadWithFormat = buildOpenAiChatPayload(
+                            modelId = cleanModel,
+                            prompt = prompt,
+                            schema = schema,
+                            maxOutputTokens = maxOutputTokens,
+                            imageBase64Jpeg = imageBase64Jpeg,
+                            includeJsonObjectFormat = true
+                        )
+                        try {
+                            val response = executePost(endpointUrl, headers, payloadWithFormat)
+                            extractTextFromResponse(response, AiApiFormat.OPENAI_COMPATIBLE)
+                        } catch (e: RestApiHttpException) {
+                            if (shouldRetryWithoutOpenAiResponseFormat(e)) {
+                                val relaxedPayload = buildOpenAiChatPayload(
+                                    modelId = cleanModel,
+                                    prompt = prompt,
+                                    schema = schema,
+                                    maxOutputTokens = maxOutputTokens,
+                                    imageBase64Jpeg = imageBase64Jpeg,
+                                    includeJsonObjectFormat = false
+                                )
+                                val response = executePost(endpointUrl, headers, relaxedPayload)
+                                extractTextFromResponse(response, AiApiFormat.OPENAI_COMPATIBLE)
+                            } else {
+                                throw e
+                            }
+                        }
+                    }
+
+                    AiApiFormat.ANTHROPIC_CLAUDE -> {
+                        val payload = buildAnthropicMessagesPayload(
+                            modelId = cleanModel,
+                            prompt = prompt,
+                            schema = schema,
+                            maxOutputTokens = maxOutputTokens,
+                            imageBase64Jpeg = imageBase64Jpeg
+                        )
+                        val response = executePost(endpointUrl, headers, payload)
+                        extractTextFromResponse(response, AiApiFormat.ANTHROPIC_CLAUDE)
+                    }
                 }
             }
         }
+    }
+
+    private fun shouldRetryWithoutStrictJsonSchema(e: RestApiHttpException): Boolean {
+        if (e.httpCode != 400) return false
+        val lower = e.message.lowercase()
+        return "schema" in lower ||
+            "responsemimetype" in lower ||
+            "response_mime_type" in lower ||
+            "json mode" in lower ||
+            "developer instruction" in lower ||
+            "not enabled for" in lower
+    }
+
+    private fun shouldRetryWithoutOpenAiResponseFormat(e: RestApiHttpException): Boolean {
+        if (e.httpCode != 400 && e.httpCode != 422) return false
+        val lower = e.message.lowercase()
+        return "response_format" in lower || "json_object" in lower || "structured" in lower
+    }
+
+    private fun executeGet(urlString: String, headers: Map<String, String>): String {
+        val url = URL(urlString)
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            setRequestProperty("Accept", "application/json")
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        return try {
+            val statusCode = conn.responseCode
+            val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
+            val bodyText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (statusCode !in 200..299) {
+                val (errStatus, errMsg) = parseErrorPayload(bodyText)
+                throw RestApiHttpException(
+                    httpCode = statusCode,
+                    apiStatus = errStatus,
+                    message = errMsg.ifBlank { "HTTP $statusCode dari server AI" }
+                )
+            }
+            bodyText
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun executePost(
+        urlString: String,
+        headers: Map<String, String>,
+        payload: String
+    ): String {
+        val url = URL(urlString)
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Accept", "application/json")
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        return try {
+            conn.outputStream.use { out ->
+                out.write(payload.toByteArray(Charsets.UTF_8))
+            }
+            val statusCode = conn.responseCode
+            val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
+            val bodyText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (statusCode !in 200..299) {
+                val (errStatus, errMsg) = parseErrorPayload(bodyText)
+                throw RestApiHttpException(
+                    httpCode = statusCode,
+                    apiStatus = errStatus,
+                    message = errMsg.ifBlank { "HTTP $statusCode dari server AI" }
+                )
+            }
+            bodyText
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun buildAuthHeaders(format: AiApiFormat, apiKey: String): Map<String, String> {
+        val cleanKey = apiKey.trim()
+        return when (format) {
+            AiApiFormat.GEMINI, AiApiFormat.AUTO -> mapOf("x-goog-api-key" to cleanKey)
+            AiApiFormat.OPENAI_COMPATIBLE -> mapOf("Authorization" to "Bearer $cleanKey")
+            AiApiFormat.ANTHROPIC_CLAUDE -> mapOf(
+                "x-api-key" to cleanKey,
+                "anthropic-version" to ANTHROPIC_VERSION
+            )
+        }
+    }
+
+    fun resolveEndpointRoot(baseUrl: String, format: AiApiFormat): String {
+        val clean = AiConfig.normalizeBaseUrl(baseUrl)
+            .ifBlank { AiConfig.DEFAULT_GEMINI_BASE_URL }
+        val path = try {
+            URI(clean).path.orEmpty().trimEnd('/')
+        } catch (_: Exception) {
+            ""
+        }
+        return when (format) {
+            AiApiFormat.GEMINI, AiApiFormat.AUTO -> {
+                if (path.isEmpty()) "$clean/v1beta" else clean
+            }
+            AiApiFormat.OPENAI_COMPATIBLE, AiApiFormat.ANTHROPIC_CLAUDE -> {
+                if (path.isEmpty()) "$clean/v1" else clean
+            }
+        }
+    }
+
+    fun buildModelsUrl(baseUrl: String, format: AiApiFormat): String {
+        val root = resolveEndpointRoot(baseUrl, format)
+        return when (format) {
+            AiApiFormat.GEMINI, AiApiFormat.AUTO -> "$root/models?pageSize=100"
+            AiApiFormat.OPENAI_COMPATIBLE, AiApiFormat.ANTHROPIC_CLAUDE -> "$root/models"
+        }
+    }
+
+    fun buildGenerateUrl(baseUrl: String, format: AiApiFormat, modelId: String): String {
+        val root = resolveEndpointRoot(baseUrl, format)
+        val cleanModel = modelId.trim().removePrefix("models/")
+        return when (format) {
+            AiApiFormat.GEMINI, AiApiFormat.AUTO -> {
+                val encodedModel = URLEncoder.encode(cleanModel, "UTF-8").replace("+", "%20")
+                "$root/models/$encodedModel:generateContent"
+            }
+            AiApiFormat.OPENAI_COMPATIBLE -> "$root/chat/completions"
+            AiApiFormat.ANTHROPIC_CLAUDE -> "$root/messages"
+        }
+    }
+
+    fun parseModelsResponse(responseJson: String, format: AiApiFormat): List<ImportedAiModel> {
+        if (responseJson.isBlank()) return emptyList()
+        val parsedList: List<ImportedAiModel> = when (val parsed = RestJsonParser(responseJson).parseAny()) {
+            is Map<*, *> -> {
+                val rawArray = when {
+                    format == AiApiFormat.GEMINI && parsed["models"] is List<*> -> parsed["models"] as List<*>
+                    parsed["data"] is List<*> -> parsed["data"] as List<*>
+                    parsed["models"] is List<*> -> parsed["models"] as List<*>
+                    else -> emptyList<Any?>()
+                }
+                rawArray.mapNotNull { entry -> parseModelEntry(entry, format) }
+            }
+            is List<*> -> parsed.mapNotNull { entry -> parseModelEntry(entry, format) }
+            else -> emptyList()
+        }
+
+        return parsedList
+            .distinctBy { it.id }
+            .sortedBy { it.id.lowercase() }
+    }
+
+    private fun parseModelEntry(entry: Any?, format: AiApiFormat): ImportedAiModel? {
+        if (entry is String) {
+            val clean = entry.trim().removePrefix("models/")
+            return if (clean.isEmpty()) null else ImportedAiModel(id = clean)
+        }
+        val obj = entry as? Map<*, *> ?: return null
+        if (format == AiApiFormat.GEMINI || obj.containsKey("supportedGenerationMethods")) {
+            val methods = (obj["supportedGenerationMethods"] as? List<*>)
+                ?.mapNotNull { it as? String }
+                .orEmpty()
+            if (methods.isNotEmpty() && methods.none { it.equals("generateContent", ignoreCase = true) }) {
+                return null
+            }
+        }
+        val rawId = (obj["id"] as? String)
+            ?: (obj["name"] as? String)
+            ?: (obj["model"] as? String)
+            ?: return null
+        val cleanId = rawId.trim().removePrefix("models/")
+        if (cleanId.isEmpty()) return null
+        val displayName = ((obj["displayName"] as? String)
+            ?: (obj["display_name"] as? String)
+            ?: (obj["name"] as? String)
+            ?: "").trim()
+            .let { candidate ->
+                if (candidate.removePrefix("models/").equals(cleanId, ignoreCase = true)) "" else candidate
+            }
+        return ImportedAiModel(id = cleanId, displayName = displayName)
     }
 
     suspend fun encodeBitmapToJpegBase64(bitmap: Bitmap): String = withContext(Dispatchers.Default) {
@@ -120,7 +408,8 @@ object GeminiRestClient {
         prompt: String,
         schema: RestSchemaNode,
         maxOutputTokens: Int,
-        imageBase64Jpeg: String? = null
+        imageBase64Jpeg: String? = null,
+        includeResponseSchema: Boolean = true
     ): String {
         val sb = StringBuilder()
         sb.append("{")
@@ -134,13 +423,120 @@ object GeminiRestClient {
         appendJsonString(sb, prompt)
         sb.append("}]}],")
         sb.append("\"generationConfig\":{")
-        sb.append("\"responseMimeType\":\"application/json\",")
-        sb.append("\"maxOutputTokens\":").append(maxOutputTokens).append(",")
-        sb.append("\"responseSchema\":")
-        appendSchemaNode(sb, schema)
+        if (includeResponseSchema) {
+            sb.append("\"responseMimeType\":\"application/json\",")
+            sb.append("\"maxOutputTokens\":").append(maxOutputTokens).append(",")
+            sb.append("\"responseSchema\":")
+            appendSchemaNode(sb, schema)
+        } else {
+            sb.append("\"maxOutputTokens\":").append(maxOutputTokens)
+        }
         sb.append("}")
         sb.append("}")
         return sb.toString()
+    }
+
+    fun buildOpenAiChatPayload(
+        modelId: String,
+        prompt: String,
+        schema: RestSchemaNode,
+        maxOutputTokens: Int,
+        imageBase64Jpeg: String? = null,
+        includeJsonObjectFormat: Boolean = true
+    ): String {
+        val systemPrompt = buildStrictJsonSystemInstruction(schema)
+        val sb = StringBuilder()
+        sb.append("{")
+        sb.append("\"model\":")
+        appendJsonString(sb, modelId.trim())
+        sb.append(",\"temperature\":0.2")
+        sb.append(",\"max_tokens\":").append(maxOutputTokens)
+        if (includeJsonObjectFormat) {
+            sb.append(",\"response_format\":{\"type\":\"json_object\"}")
+        }
+        sb.append(",\"messages\":[")
+        sb.append("{\"role\":\"system\",\"content\":")
+        appendJsonString(sb, systemPrompt)
+        sb.append("},")
+        sb.append("{\"role\":\"user\",\"content\":")
+        if (imageBase64Jpeg.isNullOrBlank()) {
+            appendJsonString(sb, prompt)
+        } else {
+            sb.append("[")
+            sb.append("{\"type\":\"text\",\"text\":")
+            appendJsonString(sb, prompt)
+            sb.append("},")
+            sb.append("{\"type\":\"image_url\",\"image_url\":{\"url\":")
+            appendJsonString(sb, "data:image/jpeg;base64,$imageBase64Jpeg")
+            sb.append("}}")
+            sb.append("]")
+        }
+        sb.append("}")
+        sb.append("]}")
+        return sb.toString()
+    }
+
+    fun buildAnthropicMessagesPayload(
+        modelId: String,
+        prompt: String,
+        schema: RestSchemaNode,
+        maxOutputTokens: Int,
+        imageBase64Jpeg: String? = null
+    ): String {
+        val systemPrompt = buildStrictJsonSystemInstruction(schema)
+        val sb = StringBuilder()
+        sb.append("{")
+        sb.append("\"model\":")
+        appendJsonString(sb, modelId.trim())
+        sb.append(",\"max_tokens\":").append(maxOutputTokens)
+        sb.append(",\"temperature\":0.2")
+        sb.append(",\"system\":")
+        appendJsonString(sb, systemPrompt)
+        sb.append(",\"messages\":[{\"role\":\"user\",\"content\":[")
+        if (!imageBase64Jpeg.isNullOrBlank()) {
+            sb.append("{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":")
+            appendJsonString(sb, imageBase64Jpeg)
+            sb.append("}},")
+        }
+        sb.append("{\"type\":\"text\",\"text\":")
+        appendJsonString(sb, prompt)
+        sb.append("}]}]}")
+        return sb.toString()
+    }
+
+    private fun buildPromptWithJsonInstruction(prompt: String, schema: RestSchemaNode): String {
+        return buildString {
+            appendLine(prompt)
+            appendLine()
+            appendLine(buildStrictJsonSystemInstruction(schema))
+        }
+    }
+
+    private fun buildStrictJsonSystemInstruction(schema: RestSchemaNode): String {
+        val sb = StringBuilder()
+        sb.appendLine("ATURAN FORMAT KELUARAN WAJIB:")
+        sb.appendLine("Balas HANYA dengan satu objek JSON valid tanpa teks pengantar, tanpa penjelasan, dan tanpa blok markdown (```).")
+        sb.append("Struktur JSON yang wajib diikuti: ")
+        sb.append(describeSchemaBrief(schema))
+        return sb.toString()
+    }
+
+    private fun describeSchemaBrief(node: RestSchemaNode): String {
+        return when (node) {
+            is RestSchemaNode.Obj -> {
+                val inner = node.properties.entries.joinToString(", ") { (k, v) ->
+                    "\"$k\": ${describeSchemaBrief(v)}"
+                }
+                "{$inner}"
+            }
+            is RestSchemaNode.Arr -> "[${describeSchemaBrief(node.items)}]"
+            is RestSchemaNode.Str -> {
+                val enumPart = node.enumValues?.joinToString("|")?.let { " ($it)" }.orEmpty()
+                val nullPart = if (node.nullable) " | null" else ""
+                "string$enumPart$nullPart"
+            }
+            is RestSchemaNode.IntNum -> "integer"
+        }
     }
 
     fun parseErrorPayload(bodyText: String): Pair<String?, String> {
@@ -148,19 +544,34 @@ object GeminiRestClient {
         return try {
             val root = RestJsonParser(bodyText).parseObject()
             val errObj = root["error"] as? Map<*, *>
-            val status = errObj?.get("status") as? String
-            val message = (errObj?.get("message") as? String).orEmpty()
+            val status = (errObj?.get("status") as? String)
+                ?: (errObj?.get("type") as? String)
+                ?: (errObj?.get("code") as? String)
+            val message = (errObj?.get("message") as? String)
+                ?: (root["message"] as? String)
+                ?: ""
             status to message
         } catch (_: Exception) {
             null to bodyText.take(300)
         }
     }
 
-    fun extractTextFromResponse(responseJson: String): String {
+    fun extractTextFromResponse(
+        responseJson: String,
+        format: AiApiFormat = AiApiFormat.GEMINI
+    ): String {
         if (responseJson.isBlank()) {
-            throw IllegalStateException("Respons kosong dari Gemini API.")
+            throw IllegalStateException("Respons kosong dari server AI.")
         }
         val root = RestJsonParser(responseJson).parseObject()
+        return when (format) {
+            AiApiFormat.GEMINI, AiApiFormat.AUTO -> extractGeminiResponseText(root)
+            AiApiFormat.OPENAI_COMPATIBLE -> extractOpenAiResponseText(root)
+            AiApiFormat.ANTHROPIC_CLAUDE -> extractClaudeResponseText(root)
+        }
+    }
+
+    private fun extractGeminiResponseText(root: Map<String, Any?>): String {
         val candidates = root["candidates"] as? List<*>
         if (candidates.isNullOrEmpty()) {
             val promptFeedback = root["promptFeedback"] as? Map<*, *>
@@ -184,6 +595,56 @@ object GeminiRestClient {
                 throw IllegalStateException("Model AI mengembalikan teks kosong (finishReason=$finishReason).")
             }
             throw IllegalStateException("Model AI mengembalikan respons kosong.")
+        }
+        return text
+    }
+
+    private fun extractOpenAiResponseText(root: Map<String, Any?>): String {
+        val choices = root["choices"] as? List<*>
+        if (choices.isNullOrEmpty()) {
+            throw IllegalStateException("Server OpenAI-compatible tidak mengembalikan pilihan jawaban.")
+        }
+        val first = choices.firstOrNull() as? Map<*, *>
+            ?: throw IllegalStateException("Struktur respons OpenAI-compatible tidak valid.")
+        val message = first["message"] as? Map<*, *>
+        val rawContent = message?.get("content") ?: first["text"]
+        val text = when (rawContent) {
+            is String -> rawContent
+            is List<*> -> rawContent.mapNotNull { part ->
+                val partMap = part as? Map<*, *> ?: return@mapNotNull null
+                (partMap["text"] as? String)
+                    ?: ((partMap["text"] as? Map<*, *>)?.get("value") as? String)
+            }.joinToString("")
+            else -> ""
+        }
+        if (text.isBlank()) {
+            val finishReason = (first["finish_reason"] as? String).orEmpty()
+            if (finishReason.isNotEmpty()) {
+                throw IllegalStateException("Model AI mengembalikan teks kosong (finish_reason=$finishReason).")
+            }
+            throw IllegalStateException("Model AI mengembalikan respons kosong.")
+        }
+        return text
+    }
+
+    private fun extractClaudeResponseText(root: Map<String, Any?>): String {
+        val contentList = root["content"] as? List<*>
+            ?: throw IllegalStateException("Server Claude tidak mengembalikan konten jawaban.")
+        val text = contentList.mapNotNull { block ->
+            val obj = block as? Map<*, *> ?: return@mapNotNull null
+            val blockType = obj["type"] as? String
+            if (blockType == null || blockType == "text") {
+                obj["text"] as? String
+            } else {
+                null
+            }
+        }.joinToString("")
+        if (text.isBlank()) {
+            val stopReason = (root["stop_reason"] as? String).orEmpty()
+            if (stopReason.isNotEmpty()) {
+                throw IllegalStateException("Claude mengembalikan teks kosong (stop_reason=$stopReason).")
+            }
+            throw IllegalStateException("Claude mengembalikan respons kosong.")
         }
         return text
     }
@@ -274,6 +735,8 @@ object GeminiRestClient {
 
     private class RestJsonParser(private val src: String) {
         private var pos = 0
+
+        fun parseAny(): Any? = parseValue()
 
         fun parseObject(): Map<String, Any?> {
             skipWhitespace()

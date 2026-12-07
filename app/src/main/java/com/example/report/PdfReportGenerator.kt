@@ -1,9 +1,9 @@
 package com.example.report
 
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import androidx.core.graphics.toColorInt
 import java.io.OutputStream
 
 object PdfReportGenerator {
@@ -25,29 +25,29 @@ object PdfReportGenerator {
         try {
             val titlePaint = Paint().apply {
                 isAntiAlias = true
-                color = Color.parseColor("#0F172A")
+                color = "#0F172A".toColorInt()
                 textSize = 15f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
             val subPaint = Paint().apply {
                 isAntiAlias = true
-                color = Color.parseColor("#475569")
+                color = "#475569".toColorInt()
                 textSize = 9.5f
                 typeface = Typeface.DEFAULT
             }
             val dividerPaint = Paint().apply {
-                color = Color.parseColor("#CBD5E1")
+                color = "#CBD5E1".toColorInt()
                 strokeWidth = 1f
             }
             val bodyPaint = Paint().apply {
                 isAntiAlias = true
-                color = Color.parseColor("#1E293B")
+                color = "#1E293B".toColorInt()
                 textSize = 10f
                 typeface = Typeface.MONOSPACE
             }
             val boldBodyPaint = Paint().apply {
                 isAntiAlias = true
-                color = Color.parseColor("#0F172A")
+                color = "#0F172A".toColorInt()
                 textSize = 10.5f
                 typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             }

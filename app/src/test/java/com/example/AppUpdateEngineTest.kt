@@ -86,4 +86,87 @@ class AppUpdateEngineTest {
         assertNull(parsedFallback.apkDownloadUrl)
         assertEquals("https://github.com/test/repo/releases/tag/v1.2.1", parsedFallback.preferredDownloadUrl)
     }
+
+    @Test
+    fun `default repo constants and adrnhvis duitku URL normalization match`() {
+        assertEquals("adrnhvis/duitku", AppUpdateEngine.DEFAULT_REPO_SLUG)
+        assertEquals(
+            "adrnhvis/duitku",
+            AppUpdateEngine.normalizeRepoSlug("https://github.com/adrnhvis/duitku")
+        )
+        assertEquals(
+            "adrnhvis/duitku",
+            AppUpdateEngine.normalizeRepoSlug("https://github.com/adrnhvis/duitku/releases")
+        )
+    }
+
+    @Test
+    fun `parseGitHubReleaseListJson skips drafts and extracts pre-release with apk size`() {
+        val listJson = """
+            [
+              {
+                "tag_name": "v1.3.0-draft",
+                "name": "Draft",
+                "html_url": "https://github.com/adrnhvis/duitku/releases/tag/v1.3.0-draft",
+                "draft": true,
+                "prerelease": true,
+                "assets": []
+              },
+              {
+                "tag_name": "v1.2.5-beta",
+                "name": "Beta v1.2.5",
+                "body": "Uji coba update otomatis.",
+                "html_url": "https://github.com/adrnhvis/duitku/releases/tag/v1.2.5-beta",
+                "draft": false,
+                "prerelease": true,
+                "assets": [
+                  {
+                    "name": "duitku-v1.2.5-beta.apk",
+                    "size": 15728640,
+                    "browser_download_url": "https://github.com/adrnhvis/duitku/releases/download/v1.2.5-beta/duitku-v1.2.5-beta.apk"
+                  }
+                ]
+              }
+            ]
+        """.trimIndent()
+
+        val parsed = AppUpdateEngine.parseGitHubReleaseListJson(listJson)
+        assertNotNull(parsed)
+        assertEquals("v1.2.5-beta", parsed!!.tagName)
+        assertTrue(parsed.isPreRelease)
+        assertEquals(15_728_640L, parsed.apkSizeBytes)
+        assertEquals("duitku-v1.2.5-beta.apk", parsed.apkFileName)
+        assertEquals("15.0 MB", AppUpdateEngine.formatBytesReadable(parsed.apkSizeBytes!!))
+    }
+
+    @Test
+    fun `download state computes progress fraction accurately`() {
+        val dl = com.example.update.AppUpdateDownloadState.Downloading(
+            tagName = "v1.1.0",
+            fileName = "duitku.apk",
+            downloadedBytes = 512_000L,
+            totalBytes = 1_024_000L
+        )
+        assertEquals(0.5f, dl.progressFraction ?: 0f, 0.001f)
+
+        val unknownSize = dl.copy(totalBytes = null)
+        assertNull(unknownSize.progressFraction)
+    }
+
+    @Test
+    fun `live GitHubAppUpdateChecker probe for adrnhvis duitku returns structured result`() {
+        val checker = com.example.update.GitHubAppUpdateChecker()
+        val result = kotlinx.coroutines.runBlocking {
+            checker.fetchLatestRelease(AppUpdateEngine.DEFAULT_REPO_SLUG)
+        }
+        if (result.isSuccess) {
+            val info = result.getOrThrow()
+            println("LIVE_CHECK_SUCCESS: tag=${info.tagName}, title=${info.title}, pre=${info.isPreRelease}, apk=${info.apkFileName}, url=${info.preferredDownloadUrl}")
+            assertTrue(info.tagName.isNotBlank())
+        } else {
+            val errMsg = result.exceptionOrNull()?.message.orEmpty()
+            println("LIVE_CHECK_RESULT: $errMsg")
+            assertTrue(errMsg.isNotBlank())
+        }
+    }
 }

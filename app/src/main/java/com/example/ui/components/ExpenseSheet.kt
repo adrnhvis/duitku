@@ -142,7 +142,7 @@ fun ExpenseSheet(
     var catatan by remember(keyToken) {
         mutableStateOf(editingRecord?.catatan ?: prefillTemplate?.note ?: "")
     }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var errorMsg by remember(keyToken) { mutableStateOf<String?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
 
     val frequentNames = remember(existingRecords) {

@@ -4,9 +4,9 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -95,7 +95,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
+import java.io.File
 import kotlinx.coroutines.delay
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -109,6 +112,7 @@ import com.example.ai.configureAppCheck
 import com.example.data.local.AppDatabase
 import com.example.data.repository.AturDuitRepository
 import com.example.domain.AllocationEngine
+import com.example.domain.GuideActionRoute
 import com.example.domain.RecurringAndCashCloseEngine
 import com.example.domain.ReminderEngine
 import com.example.domain.model.FiredReminderAlert
@@ -131,6 +135,7 @@ import com.example.ui.components.Sidebar
 import com.example.ui.components.appNavItems
 import com.example.ui.components.rememberReducedMotion
 import com.example.ui.screens.AiQuickExpenseScreen
+import com.example.ui.screens.AppGuideScreen
 import com.example.ui.screens.DailyNotesScreen
 import com.example.ui.screens.DebtsReceivablesScreen
 import com.example.ui.screens.ExpensesScreen
@@ -151,6 +156,7 @@ import com.example.ui.viewmodel.AppTab
 import com.example.ui.viewmodel.AturDuitViewModel
 import com.example.ui.viewmodel.SettingsSection
 import com.example.ui.viewmodel.UiMessageEvent
+import com.example.update.AndroidAppUpdateDownloader
 import com.example.update.AndroidAppUpdateStorage
 import com.example.update.GitHubAppUpdateChecker
 
@@ -190,6 +196,7 @@ class MainActivity : ComponentActivity() {
         val themePreferenceStorage = AndroidThemePreferenceStorage(applicationContext)
         val appUpdateStorage = AndroidAppUpdateStorage(applicationContext)
         val appUpdateChecker = GitHubAppUpdateChecker()
+        val appUpdateDownloader = AndroidAppUpdateDownloader(applicationContext)
 
         setContent {
             val viewModel: AturDuitViewModel = viewModel(
@@ -202,7 +209,8 @@ class MainActivity : ComponentActivity() {
                     aiQuickExpenseProvider = aiQuickExpenseService,
                     themePreferenceStorage = themePreferenceStorage,
                     appUpdateStorage = appUpdateStorage,
-                    appUpdateChecker = appUpdateChecker
+                    appUpdateChecker = appUpdateChecker,
+                    appUpdateDownloader = appUpdateDownloader
                 )
             )
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -253,6 +261,23 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
     }
     var showExitDialog by remember { mutableStateOf(false) }
     var isExitingApp by remember { mutableStateOf(false) }
+    var pendingInstallApkPath by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val triggerReadyApkInstall: (String) -> Unit = { apkPath ->
+        launchApkInstaller(
+            context = context,
+            filePath = apkPath,
+            onNeedInstallPermission = {
+                pendingInstallApkPath = apkPath
+                viewModel.notifyMessage(
+                    "Aktifkan izin 'Pasang aplikasi tidak dikenal' lalu kembali ke aplikasi."
+                )
+            },
+            onError = { msg ->
+                viewModel.notifyMessage(msg)
+            }
+        )
+    }
 
     LaunchedEffect(showLaunchIntro, isReducedMotion) {
         if (showLaunchIntro) {
@@ -333,6 +358,14 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
                 Lifecycle.Event.ON_RESUME -> {
                     isActivityResumed = true
                     viewModel.refreshNotificationPermission()
+                    val pendingPath = pendingInstallApkPath
+                    if (pendingPath != null &&
+                        (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                            context.packageManager.canRequestPackageInstalls())
+                    ) {
+                        pendingInstallApkPath = null
+                        triggerReadyApkInstall(pendingPath)
+                    }
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     isActivityResumed = false
@@ -377,7 +410,11 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
         }
     }
 
-    BackHandler(enabled = !uiState.appLockState.isLocked && uiState.canHandleBackNavigation) {
+    BackHandler(
+        enabled = !uiState.appLockState.isLocked &&
+            !showOnboarding &&
+            uiState.canHandleBackNavigation
+    ) {
         viewModel.navigateBack()
     }
 
@@ -758,6 +795,27 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
                                                 onOpenUpdateSettings = {
                                                     viewModel.navigateToSidebar(AppDestination.Settings(SettingsSection.AppUpdate))
                                                 },
+                                                onStartInAppUpdate = {
+                                                    viewModel.startInAppUpdate(
+                                                        onOpenBrowserFallback = { url ->
+                                                            openExternalUrl(context, url) { msg ->
+                                                                viewModel.notifyMessage(msg)
+                                                            }
+                                                        },
+                                                        onReadyToInstall = triggerReadyApkInstall
+                                                    )
+                                                },
+                                                onCancelInAppUpdate = viewModel::cancelInAppUpdateDownload,
+                                                onInstallReadyUpdate = {
+                                                    viewModel.installReadyAppUpdate(
+                                                        onReadyToInstall = triggerReadyApkInstall,
+                                                        onOpenBrowserFallback = { url ->
+                                                            openExternalUrl(context, url) { msg ->
+                                                                viewModel.notifyMessage(msg)
+                                                            }
+                                                        }
+                                                    )
+                                                },
                                                 onOpenUpdateDownload = { url ->
                                                     openExternalUrl(context, url) { msg ->
                                                         viewModel.notifyMessage(msg)
@@ -882,14 +940,36 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
                                             onNotifyMessage = viewModel::notifyMessage
                                         )
 
+                                        AppDestination.AppGuide -> AppGuideScreen(
+                                            onExecuteAction = { route ->
+                                                when (route) {
+                                                    GuideActionRoute.HOME -> viewModel.selectTab(AppTab.Home)
+                                                    GuideActionRoute.POSITIONS -> viewModel.selectTab(AppTab.Positions)
+                                                    GuideActionRoute.EXPENSES -> viewModel.selectTab(AppTab.Expenses)
+                                                    GuideActionRoute.CASH_CLOSE -> viewModel.openDailyCashClose(AllocationEngine.todayIso())
+                                                    GuideActionRoute.DEBTS_RECEIVABLES -> viewModel.openDebtsAndReceivables()
+                                                    GuideActionRoute.TASKS -> viewModel.selectTab(AppTab.Tasks)
+                                                    GuideActionRoute.AI_CONFIG -> viewModel.navigateToSidebar(AppDestination.Settings(SettingsSection.AiConfig))
+                                                    GuideActionRoute.QUICK_AI -> viewModel.navigateToSidebar(AppDestination.QuickExpenseAi)
+                                                    GuideActionRoute.REPORTS -> viewModel.selectTab(AppTab.Reports)
+                                                    GuideActionRoute.BACKUP -> viewModel.navigateToSidebar(AppDestination.Settings(SettingsSection.Backup))
+                                                    GuideActionRoute.APP_UPDATE -> viewModel.navigateToSidebar(AppDestination.Settings(SettingsSection.AppUpdate))
+                                                    GuideActionRoute.SECURITY -> viewModel.navigateToSidebar(AppDestination.Settings(SettingsSection.Security))
+                                                }
+                                            },
+                                            onReplayOnboarding = {
+                                                showOnboarding = true
+                                            }
+                                        )
+
                                         is AppDestination.Settings -> SettingsScreen(
                                             section = dest.section,
                                             uiState = uiState,
                                             onSelectThemeMode = viewModel::setThemeMode,
-                                            onSelectAiConnectionMode = viewModel::setAiConnectionMode,
-                                            onSaveCustomAiApiKey = viewModel::saveCustomAiApiKey,
+                                            onSaveAiCredentials = viewModel::saveAiCredentials,
                                             onClearCustomAiApiKey = viewModel::clearCustomAiApiKey,
-                                            onSelectAiModelPreset = viewModel::setAiModelSelection,
+                                            onImportAiModels = viewModel::importAiModels,
+                                            onSelectAiModel = viewModel::selectAiModel,
                                             onSaveGeneralSettings = viewModel::saveGeneralSettings,
                                             onAddExpenseCategory = viewModel::addExpenseCategory,
                                             onRenameExpenseCategory = viewModel::renameExpenseCategory,
@@ -911,9 +991,29 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
                                             onImportJsonClick = {
                                                 importJsonLauncher.launch(arrayOf("application/json", "*/*"))
                                             },
-                                            onSaveAppUpdateRepo = viewModel::saveAppUpdateRepo,
                                             onToggleAutoUpdateCheck = viewModel::setAutoUpdateCheckEnabled,
                                             onCheckForAppUpdate = { viewModel.checkForAppUpdate(silent = false) },
+                                            onStartInAppUpdate = {
+                                                viewModel.startInAppUpdate(
+                                                    onOpenBrowserFallback = { url ->
+                                                        openExternalUrl(context, url) { msg ->
+                                                            viewModel.notifyMessage(msg)
+                                                        }
+                                                    },
+                                                    onReadyToInstall = triggerReadyApkInstall
+                                                )
+                                            },
+                                            onCancelInAppUpdate = viewModel::cancelInAppUpdateDownload,
+                                            onInstallReadyUpdate = {
+                                                viewModel.installReadyAppUpdate(
+                                                    onReadyToInstall = triggerReadyApkInstall,
+                                                    onOpenBrowserFallback = { url ->
+                                                        openExternalUrl(context, url) { msg ->
+                                                            viewModel.notifyMessage(msg)
+                                                        }
+                                                    }
+                                                )
+                                            },
                                             onOpenUpdateDownload = { url ->
                                                 openExternalUrl(context, url) { msg ->
                                                     viewModel.notifyMessage(msg)
@@ -1200,11 +1300,55 @@ private fun openExternalUrl(
         return
     }
     runCatching {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)).apply {
+        val intent = Intent(Intent.ACTION_VIEW, cleanUrl.toUri()).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
     }.onFailure {
         onError("Tidak ada browser yang tersedia untuk membuka tautan pembaruan.")
+    }
+}
+
+private fun launchApkInstaller(
+    context: Context,
+    filePath: String,
+    onNeedInstallPermission: () -> Unit,
+    onError: (String) -> Unit
+) {
+    val apkFile = File(filePath)
+    if (!apkFile.exists() || apkFile.length() <= 0L) {
+        onError("File APK pembaruan tidak ditemukan. Silakan unduh ulang.")
+        return
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+        !context.packageManager.canRequestPackageInstalls()
+    ) {
+        onNeedInstallPermission()
+        runCatching {
+            val settingsIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                "package:${context.packageName}".toUri()
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(settingsIntent)
+        }.onFailure {
+            onError("Buka Pengaturan HP dan izinkan pemasangan aplikasi tidak dikenal untuk Atur Duit Harian.")
+        }
+        return
+    }
+    runCatching {
+        val apkUri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            apkFile
+        )
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(installIntent)
+    }.onFailure {
+        onError("Tidak dapat membuka pemasang APK sistem pada perangkat ini.")
     }
 }

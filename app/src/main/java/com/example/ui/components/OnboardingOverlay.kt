@@ -31,14 +31,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.automirrored.rounded.TrendingDown
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
-import androidx.compose.material.icons.rounded.AutoGraph
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FormatListNumbered
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PointOfSale
 import androidx.compose.material.icons.rounded.Savings
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.edit
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalSemanticColors
 import kotlinx.coroutines.launch
@@ -81,11 +86,11 @@ class AndroidOnboardingStorage(context: Context) : OnboardingStorage {
     override fun hasSeenOnboarding(): Boolean = prefs.getBoolean(KEY_SEEN_ONBOARDING, false)
 
     override fun markOnboardingSeen() {
-        prefs.edit().putBoolean(KEY_SEEN_ONBOARDING, true).apply()
+        prefs.edit { putBoolean(KEY_SEEN_ONBOARDING, true) }
     }
 
     override fun resetOnboardingSeen() {
-        prefs.edit().putBoolean(KEY_SEEN_ONBOARDING, false).apply()
+        prefs.edit { putBoolean(KEY_SEEN_ONBOARDING, false) }
     }
 
     companion object {
@@ -115,27 +120,33 @@ private data class OnboardingStepSpec(
 
 private val onboardingSteps = listOf(
     OnboardingStepSpec(
-        badge = "Langkah 1 dari 3",
+        badge = "Langkah 1 dari 4",
         title = "Bagi Otomatis Sesuai Prioritas",
-        description = "Cukup masukkan pendapatan hari ini di Beranda. Uang langsung dibagi ke pos harian mulai dari Prioritas 1 ke bawah hingga target harian masing-masing terpenuhi.",
+        description = "Masukkan pendapatan hari ini di Beranda. Uang langsung mengisi Pos Prioritas 1 ke bawah hingga target terpenuhi, lalu sisanya masuk ke Dana Penyangga & Jajan.",
         icon = Icons.Rounded.FormatListNumbered
     ),
     OnboardingStepSpec(
-        badge = "Langkah 2 dari 3",
-        title = "Jika Pendapatan Kurang atau Lebih",
-        description = "Saat pendapatan belum cukup, pos yang kurang otomatis mencatat kekurangan untuk ditutup di hari berikutnya. Jika berlebih, sisa uang masuk ke Dana Penyangga & Jajan sesuai pembagian.",
-        icon = Icons.Rounded.AutoGraph
+        badge = "Langkah 2 dari 4",
+        title = "Pengeluaran & Tutup Kas Harian",
+        description = "Saat mencatat pengeluaran, pilih ambil saldo dari Dana Penyangga atau Jajan, atau simpan sebagai catatan saja. Malam hari, cocokkan uang laci di Tutup Kas.",
+        icon = Icons.Rounded.AccountBalanceWallet
     ),
     OnboardingStepSpec(
-        badge = "Langkah 3 dari 3",
-        title = "Pantau Pos, Pengeluaran & Tugas",
-        description = "Catat pemakaian uang di menu Pos, pantau Pengeluaran & Tugas harian di bar bawah, serta buka Hutang & Piutang atau Pengaturan lewat menu di kiri atas.",
-        icon = Icons.Rounded.AccountBalanceWallet
+        badge = "Langkah 3 dari 4",
+        title = "Hutang, Piutang & Pengingat",
+        description = "Kelola hutang dan piutang per nama orang di menu kiri atas, catat cicilan dari Penyangga atau Jajan, dan pantau pengingat jatuh tempo di tab Tugas.",
+        icon = Icons.AutoMirrored.Rounded.ReceiptLong
+    ),
+    OnboardingStepSpec(
+        badge = "Langkah 4 dari 4",
+        title = "Asisten AI, Cadangan & Update",
+        description = "Atur Base URL, API Key sendiri, dan Import Model untuk Input Cepat AI. Anda juga bisa membuka Panduan Penggunaan lengkap kapan saja dari menu kiri atas.",
+        icon = Icons.Rounded.AutoAwesome
     )
 )
 
 /**
- * Overlay onboarding tipis dan ringkas di atas layar Beranda untuk pengguna baru.
+ * Overlay tur singkat 4 langkah untuk pengguna baru (atau diputar ulang dari menu Panduan Penggunaan).
  */
 @Composable
 fun OnboardingOverlay(
@@ -182,7 +193,6 @@ fun OnboardingOverlay(
                     .verticalScroll(rememberScrollState())
                     .padding(18.dp)
             ) {
-                // Header tipis: badge langkah + tombol Lewati / Tutup
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -215,7 +225,9 @@ fun OnboardingOverlay(
                         } else {
                             IconButton(
                                 onClick = onDismiss,
-                                modifier = Modifier.testTag("onboarding_close_button")
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("onboarding_close_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
@@ -277,18 +289,17 @@ fun OnboardingOverlay(
 
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        // Kartu ilustrasi visual ringkas per langkah
                         when (pageIndex) {
                             0 -> StepOneMiniFlowCard()
-                            1 -> StepTwoShortfallSurplusCard()
-                            else -> StepThreeWorkspaceCard()
+                            1 -> StepTwoExpenseAndCashCloseCard()
+                            2 -> StepThreeDebtsAndTasksCard()
+                            else -> StepFourAiAndSystemCard()
                         }
                     }
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Indikator titik halaman
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
@@ -321,7 +332,6 @@ fun OnboardingOverlay(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Tombol aksi bawah
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -362,7 +372,7 @@ fun OnboardingOverlay(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
                     ) {
                         Text(
-                            text = if (isLastPage) "Mulai Catat" else "Lanjut",
+                            text = if (isLastPage) "Mulai Gunakan" else "Lanjut",
                             fontWeight = FontWeight.Bold
                         )
                         if (!isLastPage) {
@@ -399,7 +409,7 @@ private fun StepOneMiniFlowCard() {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Contoh: Masuk Rp 20.000",
+                    text = "Contoh: Masuk Rp 50.000",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )
@@ -409,10 +419,9 @@ private fun StepOneMiniFlowCard() {
                     color = sem.mutedText
                 )
             }
-            MiniPriorityRow("1. Angsuran rumah", "Terisi Rp 10.000", isFull = true)
-            MiniPriorityRow("2. Simpanan bulanan", "Terisi Rp 5.000", isFull = true)
-            MiniPriorityRow("3. Paket bulanan", "Terisi Rp 5.000", isFull = true)
-            MiniPriorityRow("4–6. Pos berikutnya", "Catat kurang Rp 15.000", isFull = false)
+            MiniPriorityRow("1. Pos Wajib Terisi Penuh", "Rp 35.000", isFull = true)
+            MiniPriorityRow("2. Sisa ke Dana Penyangga", "+Rp 7.500", isFull = true)
+            MiniPriorityRow("3. Sisa ke Jajan", "+Rp 7.500", isFull = true)
         }
     }
 }
@@ -457,45 +466,12 @@ private fun MiniPriorityRow(
 }
 
 @Composable
-private fun StepTwoShortfallSurplusCard() {
+private fun StepTwoExpenseAndCashCloseCard() {
     val sem = LocalSemanticColors.current
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.small,
-            color = sem.warningContainer,
-            border = BorderStroke(1.dp, sem.warningBorder)
-        ) {
-            Row(
-                modifier = Modifier.padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.TrendingDown,
-                    contentDescription = null,
-                    tint = sem.warning,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Column {
-                    Text(
-                        text = "Saat Kurang (< Target)",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = sem.onWarningContainer,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Prioritas utama tetap diamankan; selisihnya disimpan sebagai kekurangan pos.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = sem.onWarningContainer
-                    )
-                }
-            }
-        }
-
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = MaterialTheme.shapes.small,
@@ -515,15 +491,47 @@ private fun StepTwoShortfallSurplusCard() {
                 Spacer(modifier = Modifier.width(8.dp))
                 Column {
                     Text(
-                        text = "Saat Lebih (>= Target)",
+                        text = "Pilih Sumber Dana Saat Pengeluaran",
                         style = MaterialTheme.typography.labelLarge,
                         color = sem.onSuccessContainer,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Kekurangan pos dilunasi otomatis, lalu sisa dibagi ke Dana Penyangga & Jajan.",
+                        text = "Ambil dari Dana Penyangga, Jajan, atau Murni Catatan; ditahan otomatis jika saldo kurang.",
                         style = MaterialTheme.typography.bodySmall,
                         color = sem.onSuccessContainer
+                    )
+                }
+            }
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            border = BorderStroke(1.dp, sem.cardBorder)
+        ) {
+            Row(
+                modifier = Modifier.padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PointOfSale,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column {
+                    Text(
+                        text = "Template Rutin & Tutup Kas",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Simpan transaksi rutin sekali ketuk lalu cocokkan uang laci setiap malam.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = sem.mutedText
                     )
                 }
             }
@@ -532,7 +540,7 @@ private fun StepTwoShortfallSurplusCard() {
 }
 
 @Composable
-private fun StepThreeWorkspaceCard() {
+private fun StepThreeDebtsAndTasksCard() {
     val sem = LocalSemanticColors.current
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -546,14 +554,27 @@ private fun StepThreeWorkspaceCard() {
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = Icons.Rounded.AccountBalanceWallet,
+                    imageVector = Icons.AutoMirrored.Rounded.ReceiptLong,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Pos: catat saat uang pos dipakai.",
+                    text = "Cari nama orang & filter riwayat hutang/piutang.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.Savings,
+                    contentDescription = null,
+                    tint = sem.success,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Catat cicilan langsung potong/tambah Penyangga atau Jajan.",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -566,20 +587,63 @@ private fun StepThreeWorkspaceCard() {
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Tugas & Hutang/Piutang: pantau jadwal serta cicilan.",
+                    text = "Tugas & jadwal pengingat otomatis muncul sebelum tenggat.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepFourAiAndSystemCard() {
+    val sem = LocalSemanticColors.current
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, sem.cardBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "AI: isi Base URL, API Key & klik Import Model di Konfigurasi AI.",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = Icons.Rounded.CheckCircle,
+                    imageVector = Icons.Rounded.Backup,
                     contentDescription = null,
                     tint = sem.success,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Data tersimpan otomatis & offline di HP Anda.",
+                    text = "Ekspor Laporan PDF / Cadangan JSON kapan saja (offline).",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Buka Sidebar → Panduan Penggunaan atau Pembaruan Aplikasi.",
                     style = MaterialTheme.typography.bodySmall
                 )
             }

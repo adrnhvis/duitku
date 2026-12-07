@@ -6,17 +6,18 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import java.io.File
 import java.util.UUID
+import com.example.ai.AiApiFormat
 import com.example.ai.AiConfig
 import com.example.ai.AiConfigStorage
-import com.example.ai.AiConnectionMode
 import com.example.ai.AiErrorFormatter
 import com.example.ai.AiExpenseDraftItem
-import com.example.ai.AiModelPreset
 import com.example.ai.AiQuickExpenseProvider
 import com.example.ai.FinancialAdviceProvider
 import com.example.ai.FirebaseAiQuickExpenseService
 import com.example.ai.FirebaseFinancialAdviceService
+import com.example.ai.GeminiRestClient
 import com.example.ai.InMemoryAiConfigStorage
 import com.example.BuildConfig
 import com.example.data.repository.AturDuitRepository
@@ -68,11 +69,15 @@ import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.ThemePreferenceStorage
 import com.example.update.AppUpdateChecker
 import com.example.update.AppUpdateConfig
+import com.example.update.AppUpdateDownloadState
+import com.example.update.AppUpdateDownloader
 import com.example.update.AppUpdateStatus
 import com.example.update.AppUpdateStorage
 import com.example.update.GitHubAppUpdateChecker
 import com.example.update.InMemoryAppUpdateStorage
+import com.example.update.NoOpAppUpdateDownloader
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -116,6 +121,7 @@ sealed interface AppDestination {
     data object DailyNotes : AppDestination
     data object GlobalSearch : AppDestination
     data object QuickExpenseAi : AppDestination
+    data object AppGuide : AppDestination
     data class Settings(val section: SettingsSection) : AppDestination
 
     val headerTitle: String
@@ -125,6 +131,7 @@ sealed interface AppDestination {
             DailyNotes -> "Catatan Harian"
             GlobalSearch -> "Cari Semua Data"
             QuickExpenseAi -> "Input Cepat AI"
+            AppGuide -> "Panduan Penggunaan"
             is Settings -> section.title
         }
 
@@ -144,6 +151,16 @@ sealed interface AiQuickExpenseState {
         val message: String,
         val technicalDetail: String? = null
     ) : AiQuickExpenseState
+}
+
+sealed interface AiModelImportState {
+    data object Idle : AiModelImportState
+    data object Loading : AiModelImportState
+    data class Success(val importedCount: Int) : AiModelImportState
+    data class Error(
+        val message: String,
+        val technicalDetail: String? = null
+    ) : AiModelImportState
 }
 
 data class BuiltInTestCaseResult(
@@ -220,11 +237,13 @@ data class AturDuitUiState(
     val globalSearchKindFilter: GlobalSearchKind? = null,
     // Preferensi Tema Aplikasi (Ikuti Sistem / Terang / Gelap)
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    // Konfigurasi Koneksi, API Key, & Model AI
+    // Konfigurasi Koneksi, Base URL, API Key, & Import Model AI
     val aiConfig: AiConfig = AiConfig(),
-    // Pembaruan Aplikasi via GitHub Releases
+    val aiModelImportState: AiModelImportState = AiModelImportState.Idle,
+    // Pembaruan Aplikasi via GitHub Releases (adrnhvis/duitku)
     val appUpdateConfig: AppUpdateConfig = AppUpdateConfig(),
     val appUpdateStatus: AppUpdateStatus = AppUpdateStatus.Idle,
+    val appUpdateDownloadState: AppUpdateDownloadState = AppUpdateDownloadState.Idle,
     // Penanda transaksi mutasi data sedang berjalan (mencegah eksekusi ganda)
     val isProcessingTransaction: Boolean = false
 ) {
@@ -274,11 +293,18 @@ class AturDuitViewModel(
     private val themePreferenceStorage: ThemePreferenceStorage = InMemoryThemePreferenceStorage(),
     private val appUpdateStorage: AppUpdateStorage = InMemoryAppUpdateStorage(),
     private val appUpdateChecker: AppUpdateChecker = GitHubAppUpdateChecker(),
+    private val appUpdateDownloader: AppUpdateDownloader = NoOpAppUpdateDownloader(),
     private val currentVersionProvider: () -> String = { BuildConfig.VERSION_NAME }
 ) : ViewModel() {
 
     private val initialLockState = appLockService.loadInitialState()
-    private val initialUpdateConfig = appUpdateStorage.loadConfig()
+    private val initialUpdateConfig = appUpdateStorage.loadConfig().let { cfg ->
+        if (cfg.repoSlug == AppUpdateEngine.DEFAULT_REPO_SLUG) {
+            cfg
+        } else {
+            cfg.copy(repoSlug = AppUpdateEngine.DEFAULT_REPO_SLUG)
+        }
+    }
 
     private val _uiState = MutableStateFlow(
         AturDuitUiState(
@@ -306,6 +332,7 @@ class AturDuitViewModel(
     private var pendingLockedBannerAlert: FiredReminderAlert? = null
     private val transactionLock = Any()
     private var transactionInFlight: Boolean = false
+    private var appUpdateDownloadJob: Job? = null
 
     private fun launchSingleFlightTransaction(block: suspend () -> Unit) {
         val acquired = synchronized(transactionLock) {
@@ -337,7 +364,7 @@ class AturDuitViewModel(
             notificationService.rescheduleAll()
             notificationService.startPolling(viewModelScope)
             val updateCfg = _uiState.value.appUpdateConfig
-            if (updateCfg.autoCheckEnabled && updateCfg.repoSlug.isNotBlank()) {
+            if (updateCfg.autoCheckEnabled) {
                 checkForAppUpdate(silent = true)
             }
         }
@@ -1785,7 +1812,29 @@ class AturDuitViewModel(
 
     fun requestPersonalizedFinancialAdvice() {
         onUserInteraction()
-        if (_uiState.value.aiAdviceState is AiAdviceUiState.Loading) return
+        val state = _uiState.value
+        if (state.aiAdviceState is AiAdviceUiState.Loading) return
+        val cfg = state.aiConfig
+        if (!cfg.hasCustomApiKey) {
+            _uiState.update {
+                it.copy(
+                    aiAdviceState = AiAdviceUiState.Error(
+                        message = "API Key AI wajib diisi terlebih dahulu. Buka Konfigurasi AI untuk mengisi Base URL, API Key, dan memilih model."
+                    )
+                )
+            }
+            return
+        }
+        if (cfg.resolvedModelId().isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    aiAdviceState = AiAdviceUiState.Error(
+                        message = "Model AI belum dipilih. Buka Konfigurasi AI lalu klik Import Model atau ketik ID model."
+                    )
+                )
+            }
+            return
+        }
 
         viewModelScope.launch {
             _uiState.update { it.copy(aiAdviceState = AiAdviceUiState.Loading) }
@@ -1857,6 +1906,27 @@ class AturDuitViewModel(
         onUserInteraction()
         val state = _uiState.value
         if (state.aiQuickExpenseState is AiQuickExpenseState.Analyzing) return
+        val cfg = state.aiConfig
+        if (!cfg.hasCustomApiKey) {
+            _uiState.update {
+                it.copy(
+                    aiQuickExpenseState = AiQuickExpenseState.Error(
+                        message = "API Key AI wajib diisi terlebih dahulu. Buka Konfigurasi AI untuk memasukkan Base URL, API Key, lalu pilih model."
+                    )
+                )
+            }
+            return
+        }
+        if (cfg.resolvedModelId().isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    aiQuickExpenseState = AiQuickExpenseState.Error(
+                        message = "Model AI belum dipilih. Buka Konfigurasi AI lalu klik Import Model atau ketik ID model."
+                    )
+                )
+            }
+            return
+        }
         val text = state.aiQuickExpenseInputText.trim()
         if (text.isEmpty() && receiptBitmap == null) {
             emitMessage("Tulis catatan pengeluaran atau pilih foto struk terlebih dahulu.")
@@ -2101,28 +2171,165 @@ class AturDuitViewModel(
         _uiState.update { it.copy(themeMode = mode) }
     }
 
-    fun setAiConnectionMode(mode: AiConnectionMode) {
+    fun saveAiCredentials(
+        rawBaseUrl: String,
+        apiFormat: AiApiFormat,
+        rawApiKey: String
+    ): String? {
         onUserInteraction()
-        aiConfigStorage.saveConnectionMode(mode)
+        val validatedUrl = AiConfig.validateBaseUrl(rawBaseUrl).getOrElse { err ->
+            return err.message ?: "Base URL tidak valid."
+        }
+        val cleanInputKey = rawApiKey.trim()
+        val existingKey = aiConfigStorage.loadCustomApiKey()
+        if (cleanInputKey.isEmpty() && existingKey.isEmpty()) {
+            return "API Key wajib diisi (minimal 8 karakter)."
+        }
+        if (cleanInputKey.isNotEmpty() && cleanInputKey.length < 8) {
+            return "Masukkan API Key yang valid (minimal 8 karakter)."
+        }
+        val keyToSave = cleanInputKey.ifEmpty { null }
+        val previousUrl = _uiState.value.aiConfig.normalizedBaseUrl
+        aiConfigStorage.saveEndpointAndKey(
+            baseUrl = validatedUrl,
+            apiFormat = apiFormat,
+            apiKey = keyToSave
+        )
+        if (!validatedUrl.equals(previousUrl, ignoreCase = true)) {
+            aiConfigStorage.saveImportedModels(emptyList())
+        }
         val refreshed = aiConfigStorage.loadConfig()
         _uiState.update {
             it.copy(
                 aiConfig = refreshed,
+                aiModelImportState = if (!validatedUrl.equals(previousUrl, ignoreCase = true)) {
+                    AiModelImportState.Idle
+                } else {
+                    it.aiModelImportState
+                },
                 aiAdviceState = if (it.aiAdviceState is AiAdviceUiState.Error) AiAdviceUiState.Idle else it.aiAdviceState,
                 aiQuickExpenseState = if (it.aiQuickExpenseState is AiQuickExpenseState.Error) AiQuickExpenseState.Idle else it.aiQuickExpenseState
             )
         }
-        emitMessage("Sumber AI diubah ke ${mode.label}.")
+        val statusMsg = if (keyToSave != null) {
+            "Konfigurasi & API Key tersimpan (${refreshed.maskedApiKey})."
+        } else {
+            "Base URL & format API diperbarui."
+        }
+        emitMessage(statusMsg)
+        return null
     }
 
-    fun saveCustomAiApiKey(rawKey: String): String? {
+    fun importAiModels(
+        rawBaseUrl: String,
+        apiFormat: AiApiFormat,
+        rawApiKey: String
+    ) {
         onUserInteraction()
-        val clean = rawKey.trim()
-        if (clean.length < 10) {
-            return "Masukkan API Key Gemini yang valid (minimal 10 karakter)."
+        if (_uiState.value.aiModelImportState is AiModelImportState.Loading) return
+
+        val validatedUrl = AiConfig.validateBaseUrl(rawBaseUrl).getOrElse { err ->
+            _uiState.update {
+                it.copy(
+                    aiModelImportState = AiModelImportState.Error(
+                        message = err.message ?: "Base URL tidak valid."
+                    )
+                )
+            }
+            return
         }
-        aiConfigStorage.saveCustomApiKey(clean)
-        aiConfigStorage.saveConnectionMode(AiConnectionMode.CUSTOM_API_KEY)
+
+        val cleanInputKey = rawApiKey.trim()
+        val effectiveKey = cleanInputKey.ifEmpty { aiConfigStorage.loadCustomApiKey() }
+        if (effectiveKey.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    aiModelImportState = AiModelImportState.Error(
+                        message = "Masukkan API Key terlebih dahulu sebelum mengimpor daftar model."
+                    )
+                )
+            }
+            return
+        }
+        if (effectiveKey.length < 8) {
+            _uiState.update {
+                it.copy(
+                    aiModelImportState = AiModelImportState.Error(
+                        message = "API Key terlalu pendek (minimal 8 karakter)."
+                    )
+                )
+            }
+            return
+        }
+
+        aiConfigStorage.saveEndpointAndKey(
+            baseUrl = validatedUrl,
+            apiFormat = apiFormat,
+            apiKey = cleanInputKey.ifEmpty { null }
+        )
+        val savedCfg = aiConfigStorage.loadConfig()
+        _uiState.update {
+            it.copy(
+                aiConfig = savedCfg,
+                aiModelImportState = AiModelImportState.Loading
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val models = GeminiRestClient.fetchAvailableModels(
+                    baseUrl = validatedUrl,
+                    apiFormat = apiFormat,
+                    apiKey = effectiveKey
+                )
+                aiConfigStorage.saveImportedModels(models)
+                val currentModel = aiConfigStorage.loadConfig().resolvedModelId()
+                val modelStillExists = currentModel.isNotEmpty() &&
+                    models.any { it.id.equals(currentModel, ignoreCase = true) }
+                if (currentModel.isEmpty() || !modelStillExists) {
+                    val autoSelected = AiConfig.pickPreferredModelId(models)
+                    if (autoSelected.isNotEmpty()) {
+                        aiConfigStorage.saveSelectedModelId(autoSelected)
+                    }
+                }
+                val updated = aiConfigStorage.loadConfig()
+                _uiState.update {
+                    it.copy(
+                        aiConfig = updated,
+                        aiModelImportState = AiModelImportState.Success(models.size),
+                        aiAdviceState = if (it.aiAdviceState is AiAdviceUiState.Error) AiAdviceUiState.Idle else it.aiAdviceState,
+                        aiQuickExpenseState = if (it.aiQuickExpenseState is AiQuickExpenseState.Error) AiQuickExpenseState.Idle else it.aiQuickExpenseState
+                    )
+                }
+                emitMessage("${models.size} model berhasil diimpor. Model aktif: ${updated.resolvedModelId()}.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(AI_TAG, "Model import failed: ${AiErrorFormatter.sanitizeSecret(e.message.orEmpty(), effectiveKey)}")
+                val info = AiErrorFormatter.format(
+                    error = e,
+                    activeConfig = _uiState.value.aiConfig,
+                    secretToMask = effectiveKey
+                )
+                _uiState.update {
+                    it.copy(
+                        aiModelImportState = AiModelImportState.Error(
+                            message = info.userMessage,
+                            technicalDetail = info.technicalDetail
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectAiModel(modelId: String): String? {
+        onUserInteraction()
+        val clean = modelId.trim().removePrefix("models/")
+        if (clean.isEmpty()) {
+            return "Ketik atau pilih ID model terlebih dahulu."
+        }
+        aiConfigStorage.saveSelectedModelId(clean)
         val refreshed = aiConfigStorage.loadConfig()
         _uiState.update {
             it.copy(
@@ -2131,7 +2338,7 @@ class AturDuitViewModel(
                 aiQuickExpenseState = if (it.aiQuickExpenseState is AiQuickExpenseState.Error) AiQuickExpenseState.Idle else it.aiQuickExpenseState
             )
         }
-        emitMessage("API Key Gemini pribadi tersimpan (${refreshed.maskedApiKey}).")
+        emitMessage("Model AI aktif: ${refreshed.resolvedModelId()}.")
         return null
     }
 
@@ -2142,30 +2349,12 @@ class AturDuitViewModel(
         _uiState.update {
             it.copy(
                 aiConfig = refreshed,
+                aiModelImportState = AiModelImportState.Idle,
                 aiAdviceState = if (it.aiAdviceState is AiAdviceUiState.Error) AiAdviceUiState.Idle else it.aiAdviceState,
                 aiQuickExpenseState = if (it.aiQuickExpenseState is AiQuickExpenseState.Error) AiQuickExpenseState.Idle else it.aiQuickExpenseState
             )
         }
-        emitMessage("API Key pribadi dihapus. Kembali menggunakan Firebase AI Logic bawaan.")
-    }
-
-    fun setAiModelSelection(preset: AiModelPreset, customModelId: String) {
-        onUserInteraction()
-        val cleanCustom = customModelId.trim()
-        if (preset == AiModelPreset.CUSTOM_MODEL && cleanCustom.isEmpty()) {
-            emitMessage("Ketik ID model Gemini kustom terlebih dahulu.")
-            return
-        }
-        aiConfigStorage.saveModelSelection(preset, cleanCustom)
-        val refreshed = aiConfigStorage.loadConfig()
-        _uiState.update {
-            it.copy(
-                aiConfig = refreshed,
-                aiAdviceState = if (it.aiAdviceState is AiAdviceUiState.Error) AiAdviceUiState.Idle else it.aiAdviceState,
-                aiQuickExpenseState = if (it.aiQuickExpenseState is AiQuickExpenseState.Error) AiQuickExpenseState.Idle else it.aiQuickExpenseState
-            )
-        }
-        emitMessage("Model AI aktif: ${refreshed.resolvedModelId()}.")
+        emitMessage("API Key AI dihapus. Masukkan key Anda untuk menggunakan fitur AI.")
     }
 
     // ==================== CATATAN HARIAN (NOTEPAD) ====================
@@ -2507,58 +2696,22 @@ class AturDuitViewModel(
 
     // ==================== PEMBARUAN APLIKASI (GITHUB RELEASES) ====================
 
-    fun saveAppUpdateRepo(rawInput: String): String? {
+    fun setAutoUpdateCheckEnabled(enabled: Boolean) {
         onUserInteraction()
-        val trimmed = rawInput.trim()
-        if (trimmed.isEmpty()) {
-            val cleared = _uiState.value.appUpdateConfig.copy(
-                repoSlug = "",
-                dismissedVersionTag = ""
-            )
-            appUpdateStorage.saveConfig(cleared)
-            _uiState.update {
-                it.copy(
-                    appUpdateConfig = cleared,
-                    appUpdateStatus = AppUpdateStatus.Idle
-                )
-            }
-            emitMessage("Repositori GitHub dikosongkan.")
-            return null
-        }
-
-        val normalized = AppUpdateEngine.normalizeRepoSlug(trimmed)
-            ?: return "Format tidak valid. Masukkan seperti: username/nama-repo atau URL GitHub."
-
-        val repoChanged = normalized != _uiState.value.appUpdateConfig.repoSlug
         val updated = _uiState.value.appUpdateConfig.copy(
-            repoSlug = normalized,
-            dismissedVersionTag = if (repoChanged) "" else _uiState.value.appUpdateConfig.dismissedVersionTag
+            repoSlug = AppUpdateEngine.DEFAULT_REPO_SLUG,
+            autoCheckEnabled = enabled
         )
         appUpdateStorage.saveConfig(updated)
         _uiState.update { it.copy(appUpdateConfig = updated) }
-        checkForAppUpdate(silent = false)
-        return null
-    }
-
-    fun setAutoUpdateCheckEnabled(enabled: Boolean) {
-        onUserInteraction()
-        val updated = _uiState.value.appUpdateConfig.copy(autoCheckEnabled = enabled)
-        appUpdateStorage.saveConfig(updated)
-        _uiState.update { it.copy(appUpdateConfig = updated) }
-        if (enabled && updated.repoSlug.isNotBlank() && _uiState.value.appUpdateStatus is AppUpdateStatus.Idle) {
+        if (enabled && _uiState.value.appUpdateStatus is AppUpdateStatus.Idle) {
             checkForAppUpdate(silent = true)
         }
     }
 
     fun checkForAppUpdate(silent: Boolean = false) {
         val state = _uiState.value
-        val slug = state.appUpdateConfig.repoSlug.trim()
-        if (slug.isEmpty()) {
-            if (!silent) {
-                emitMessage("Masukkan repositori GitHub terlebih dahulu di Pengaturan → Pembaruan Aplikasi.")
-            }
-            return
-        }
+        val slug = AppUpdateEngine.DEFAULT_REPO_SLUG
         if (state.appUpdateStatus is AppUpdateStatus.Checking) return
 
         _uiState.update { it.copy(appUpdateStatus = AppUpdateStatus.Checking) }
@@ -2569,7 +2722,10 @@ class AturDuitViewModel(
 
             result.fold(
                 onSuccess = { release ->
-                    val updatedCfg = _uiState.value.appUpdateConfig.copy(lastCheckedMillis = now)
+                    val updatedCfg = _uiState.value.appUpdateConfig.copy(
+                        repoSlug = slug,
+                        lastCheckedMillis = now
+                    )
                     appUpdateStorage.saveConfig(updatedCfg)
                     val isNewer = AppUpdateEngine.isNewerVersion(release.tagName, currentVersion)
                     if (isNewer) {
@@ -2583,6 +2739,17 @@ class AturDuitViewModel(
                         } else {
                             updatedCfg
                         }
+                        val currentDl = _uiState.value.appUpdateDownloadState
+                        val nextDl = if (currentDl is AppUpdateDownloadState.ReadyToInstall &&
+                            currentDl.tagName.equals(release.tagName, ignoreCase = true) &&
+                            File(currentDl.filePath).exists()
+                        ) {
+                            currentDl
+                        } else if (currentDl is AppUpdateDownloadState.Downloading) {
+                            currentDl
+                        } else {
+                            AppUpdateDownloadState.Idle
+                        }
                         _uiState.update {
                             it.copy(
                                 appUpdateConfig = nextCfg,
@@ -2591,13 +2758,16 @@ class AturDuitViewModel(
                                     release = release,
                                     isDismissed = isDismissed,
                                     checkedAtMillis = now
-                                )
+                                ),
+                                appUpdateDownloadState = nextDl
                             )
                         }
                         if (!silent) {
                             emitMessage("Versi baru ${release.tagName} tersedia!")
                         }
                     } else {
+                        appUpdateDownloadJob?.cancel()
+                        appUpdateDownloadJob = null
                         _uiState.update {
                             it.copy(
                                 appUpdateConfig = updatedCfg,
@@ -2605,7 +2775,8 @@ class AturDuitViewModel(
                                     currentVersion = currentVersion,
                                     latestTag = release.tagName,
                                     checkedAtMillis = now
-                                )
+                                ),
+                                appUpdateDownloadState = AppUpdateDownloadState.Idle
                             )
                         }
                         if (!silent) {
@@ -2628,6 +2799,115 @@ class AturDuitViewModel(
                         emitMessage(msg)
                     }
                 }
+            )
+        }
+    }
+
+    fun startInAppUpdate(
+        onOpenBrowserFallback: (String) -> Unit,
+        onReadyToInstall: (String) -> Unit
+    ) {
+        onUserInteraction()
+        val status = _uiState.value.appUpdateStatus as? AppUpdateStatus.UpdateAvailable ?: return
+        val release = status.release
+        val apkUrl = release.apkDownloadUrl?.takeIf { it.isNotBlank() }
+        if (apkUrl == null) {
+            onOpenBrowserFallback(release.htmlUrl)
+            return
+        }
+
+        val currentDl = _uiState.value.appUpdateDownloadState
+        if (currentDl is AppUpdateDownloadState.Downloading) return
+        if (currentDl is AppUpdateDownloadState.ReadyToInstall &&
+            currentDl.tagName.equals(release.tagName, ignoreCase = true) &&
+            File(currentDl.filePath).exists()
+        ) {
+            onReadyToInstall(currentDl.filePath)
+            return
+        }
+
+        val targetFileName = release.apkFileName?.takeIf { it.isNotBlank() }
+            ?: "atur-duit-harian-${release.tagName}.apk"
+
+        appUpdateDownloadJob?.cancel()
+        _uiState.update {
+            it.copy(
+                appUpdateDownloadState = AppUpdateDownloadState.Downloading(
+                    tagName = release.tagName,
+                    fileName = targetFileName,
+                    downloadedBytes = 0L,
+                    totalBytes = release.apkSizeBytes
+                )
+            )
+        }
+
+        appUpdateDownloadJob = viewModelScope.launch {
+            val result = appUpdateDownloader.downloadApk(
+                downloadUrl = apkUrl,
+                fileName = targetFileName,
+                expectedSizeBytes = release.apkSizeBytes
+            ) { downloaded, total ->
+                _uiState.update { state ->
+                    if (state.appUpdateDownloadState is AppUpdateDownloadState.Downloading) {
+                        state.copy(
+                            appUpdateDownloadState = AppUpdateDownloadState.Downloading(
+                                tagName = release.tagName,
+                                fileName = targetFileName,
+                                downloadedBytes = downloaded,
+                                totalBytes = total
+                            )
+                        )
+                    } else {
+                        state
+                    }
+                }
+            }
+
+            result.fold(
+                onSuccess = { path ->
+                    _uiState.update {
+                        it.copy(
+                            appUpdateDownloadState = AppUpdateDownloadState.ReadyToInstall(
+                                tagName = release.tagName,
+                                fileName = targetFileName,
+                                filePath = path
+                            )
+                        )
+                    }
+                    onReadyToInstall(path)
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: "Gagal mengunduh file APK."
+                    _uiState.update {
+                        it.copy(appUpdateDownloadState = AppUpdateDownloadState.Error(msg))
+                    }
+                    emitMessage(msg)
+                }
+            )
+        }
+    }
+
+    fun cancelInAppUpdateDownload() {
+        onUserInteraction()
+        appUpdateDownloadJob?.cancel()
+        appUpdateDownloadJob = null
+        _uiState.update { it.copy(appUpdateDownloadState = AppUpdateDownloadState.Idle) }
+        emitMessage("Unduhan pembaruan dibatalkan.")
+    }
+
+    fun installReadyAppUpdate(
+        onReadyToInstall: (String) -> Unit,
+        onOpenBrowserFallback: (String) -> Unit
+    ) {
+        onUserInteraction()
+        val ready = _uiState.value.appUpdateDownloadState as? AppUpdateDownloadState.ReadyToInstall
+        if (ready != null && File(ready.filePath).exists()) {
+            onReadyToInstall(ready.filePath)
+        } else {
+            _uiState.update { it.copy(appUpdateDownloadState = AppUpdateDownloadState.Idle) }
+            startInAppUpdate(
+                onOpenBrowserFallback = onOpenBrowserFallback,
+                onReadyToInstall = onReadyToInstall
             )
         }
     }
@@ -2669,6 +2949,7 @@ class AturDuitViewModel(
         private val themePreferenceStorage: ThemePreferenceStorage = InMemoryThemePreferenceStorage(),
         private val appUpdateStorage: AppUpdateStorage = InMemoryAppUpdateStorage(),
         private val appUpdateChecker: AppUpdateChecker = GitHubAppUpdateChecker(),
+        private val appUpdateDownloader: AppUpdateDownloader = NoOpAppUpdateDownloader(),
         private val currentVersionProvider: () -> String = { BuildConfig.VERSION_NAME }
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -2684,6 +2965,7 @@ class AturDuitViewModel(
                     themePreferenceStorage = themePreferenceStorage,
                     appUpdateStorage = appUpdateStorage,
                     appUpdateChecker = appUpdateChecker,
+                    appUpdateDownloader = appUpdateDownloader,
                     currentVersionProvider = currentVersionProvider
                 ) as T
             }

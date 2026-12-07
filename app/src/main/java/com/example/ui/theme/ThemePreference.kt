@@ -1,6 +1,7 @@
 package com.example.ui.theme
 
 import android.content.Context
+import androidx.core.content.edit
 
 enum class ThemeMode(
     val key: String,
@@ -44,7 +45,7 @@ class AndroidThemePreferenceStorage(context: Context) : ThemePreferenceStorage {
     }
 
     override fun saveThemeMode(mode: ThemeMode) {
-        prefs.edit().putString(KEY_THEME_MODE, mode.key).apply()
+        prefs.edit { putString(KEY_THEME_MODE, mode.key) }
     }
 
     companion object {

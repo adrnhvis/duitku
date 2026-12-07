@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -321,6 +322,25 @@ private fun SidebarContent(
                 onClick = { onSelectDestination(dest) }
             )
         }
+
+        Spacer(modifier = Modifier.height(14.dp))
+        HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            color = sem.cardBorder.copy(alpha = 0.6f)
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Kelompok 3: Bantuan
+        SidebarSectionLabel(text = "Bantuan")
+        Spacer(modifier = Modifier.height(4.dp))
+        SidebarMenuItem(
+            label = "Panduan Penggunaan",
+            icon = Icons.AutoMirrored.Outlined.MenuBook,
+            selected = currentDestination == AppDestination.AppGuide,
+            showRedDot = false,
+            testTag = "sidebar_item_app_guide",
+            onClick = { onSelectDestination(AppDestination.AppGuide) }
+        )
     }
 }
 

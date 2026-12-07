@@ -88,9 +88,11 @@ import com.example.ui.components.MoneyText
 import com.example.ui.components.SectionCard
 import com.example.ui.components.appScreenContentPadding
 import com.example.ui.components.rememberReducedMotion
+import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalSemanticColors
 import com.example.ui.theme.MotionTokens
 import com.example.ui.viewmodel.AturDuitUiState
+import com.example.update.AppUpdateDownloadState
 import com.example.update.AppUpdateStatus
 
 /**
@@ -123,6 +125,9 @@ fun HomeScreen(
     onSaveDailyCashClose: (dateIso: String, openingCash: Long, actualCash: Long, note: String) -> String? = { _, _, _, _ -> null },
     onDeleteDailyCashClose: (String) -> Unit = {},
     onOpenUpdateSettings: () -> Unit = {},
+    onStartInAppUpdate: () -> Unit = {},
+    onCancelInAppUpdate: () -> Unit = {},
+    onInstallReadyUpdate: () -> Unit = {},
     onOpenUpdateDownload: (String) -> Unit = {},
     onDismissUpdateBanner: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -152,13 +157,14 @@ fun HomeScreen(
         mutableStateOf<Long?>(null)
     }
 
-    LaunchedEffect(uiState.pendingAllocationScroll) {
+    LaunchedEffect(uiState.pendingAllocationScroll, uiState.hasActiveUpdateBanner) {
         if (uiState.pendingAllocationScroll) {
             onAllocationScrollHandled()
+            val resultItemIndex = if (uiState.hasActiveUpdateBanner) 3 else 2
             if (isReducedMotion) {
-                listState.scrollToItem(2)
+                listState.scrollToItem(resultItemIndex)
             } else {
-                listState.animateScrollToItem(2)
+                listState.animateScrollToItem(resultItemIndex)
             }
         }
     }
@@ -240,10 +246,12 @@ fun HomeScreen(
             contentPadding = appScreenContentPadding(),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // 0. Banner pembaruan aplikasi jika tersedia di GitHub Releases
+            // 0. Banner pembaruan aplikasi jika tersedia di GitHub Releases (adrnhvis/duitku)
             val updateStatus = uiState.appUpdateStatus
+            val downloadState = uiState.appUpdateDownloadState
             if (updateStatus is AppUpdateStatus.UpdateAvailable && !updateStatus.isDismissed) {
                 item(key = "home_update_banner") {
+                    val release = updateStatus.release
                     SectionCard(
                         containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                         borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
@@ -256,51 +264,189 @@ fun HomeScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Pembaruan Tersedia (${updateStatus.release.tagName})",
+                                    text = buildString {
+                                        append("Pembaruan Tersedia (")
+                                        append(release.tagName)
+                                        append(")")
+                                        if (release.isPreRelease) append(" • Beta")
+                                    },
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "Versi baru aplikasi siap diunduh dari GitHub Releases.",
+                                    text = if (!release.apkDownloadUrl.isNullOrBlank()) {
+                                        "Versi baru siap diunduh dan dipasang langsung di aplikasi."
+                                    } else {
+                                        "Versi baru tersedia di halaman GitHub Releases."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = sem.mutedText
                                 )
                             }
-                            TextButton(
-                                onClick = onDismissUpdateBanner,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("home_update_dismiss_button")
-                            ) {
-                                Text("Tutup")
+                            if (downloadState !is AppUpdateDownloadState.Downloading) {
+                                TextButton(
+                                    onClick = onDismissUpdateBanner,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("home_update_dismiss_button")
+                                ) {
+                                    Text("Tutup")
+                                }
                             }
                         }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Button(
-                                onClick = {
-                                    onOpenUpdateDownload(updateStatus.release.preferredDownloadUrl)
-                                },
-                                shape = MaterialTheme.shapes.small,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("home_update_download_button")
-                            ) {
-                                Text("Unduh Pembaruan")
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        when (downloadState) {
+                            is AppUpdateDownloadState.Downloading -> {
+                                val fraction = downloadState.progressFraction
+                                val animatedFraction by animateFloatAsState(
+                                    targetValue = fraction ?: 0f,
+                                    animationSpec = if (isReducedMotion) snap() else MotionTokens.tweenSmooth(160),
+                                    label = "home_update_progress"
+                                )
+                                val progressText = buildString {
+                                    if (fraction != null) {
+                                        append("${(fraction * 100).toInt()}% • ")
+                                    }
+                                    append(com.example.domain.AppUpdateEngine.formatBytesReadable(downloadState.downloadedBytes))
+                                    val total = downloadState.totalBytes
+                                    if (total != null && total > 0L) {
+                                        append(" / ")
+                                        append(com.example.domain.AppUpdateEngine.formatBytesReadable(total))
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("home_update_downloading_box")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Mengunduh pembaruan...",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Text(
+                                            text = progressText,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                            color = sem.mutedText
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    if (fraction != null) {
+                                        LinearProgressIndicator(
+                                            progress = { animatedFraction },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(8.dp)
+                                                .clip(RoundedCornerShape(999.dp)),
+                                            strokeCap = StrokeCap.Round
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(8.dp)
+                                                .clip(RoundedCornerShape(999.dp)),
+                                            strokeCap = StrokeCap.Round
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        TextButton(
+                                            onClick = onCancelInAppUpdate,
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("home_update_cancel_button")
+                                        ) {
+                                            Text("Batal")
+                                        }
+                                    }
+                                }
                             }
-                            TextButton(
-                                onClick = onOpenUpdateSettings,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("home_update_details_button")
-                            ) {
-                                Text("Detail")
+
+                            is AppUpdateDownloadState.ReadyToInstall -> {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Button(
+                                        onClick = onInstallReadyUpdate,
+                                        shape = MaterialTheme.shapes.small,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("home_update_install_button")
+                                    ) {
+                                        Text("Pasang Sekarang")
+                                    }
+                                    TextButton(
+                                        onClick = onOpenUpdateSettings,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("home_update_details_button")
+                                    ) {
+                                        Text("Detail")
+                                    }
+                                }
+                            }
+
+                            else -> {
+                                if (downloadState is AppUpdateDownloadState.Error) {
+                                    Text(
+                                        text = downloadState.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = sem.danger,
+                                        modifier = Modifier.padding(bottom = 6.dp)
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            if (!release.apkDownloadUrl.isNullOrBlank()) {
+                                                onStartInAppUpdate()
+                                            } else {
+                                                onOpenUpdateDownload(release.preferredDownloadUrl)
+                                            }
+                                        },
+                                        shape = MaterialTheme.shapes.small,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("home_update_download_button")
+                                    ) {
+                                        Text(
+                                            if (!release.apkDownloadUrl.isNullOrBlank()) {
+                                                "Update Sekarang"
+                                            } else {
+                                                "Unduh di GitHub"
+                                            }
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = onOpenUpdateSettings,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("home_update_details_button")
+                                    ) {
+                                        Text("Detail")
+                                    }
+                                }
                             }
                         }
                     }

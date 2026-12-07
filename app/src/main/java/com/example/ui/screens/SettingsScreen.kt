@@ -1,6 +1,12 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,19 +26,21 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -44,9 +52,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -54,6 +62,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -67,12 +76,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
-import com.example.ai.AiConnectionMode
-import com.example.ai.AiModelPreset
+import com.example.ai.AiApiFormat
 import com.example.domain.AllocationEngine
 import com.example.domain.AppUpdateEngine
 import com.example.domain.model.CategoryLimitPeriod
@@ -86,11 +95,15 @@ import com.example.ui.components.MoneyInput
 import com.example.ui.components.SectionCard
 import com.example.ui.components.StatusPillBadge
 import com.example.ui.components.appScreenContentPadding
+import com.example.ui.components.rememberReducedMotion
+import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.LocalSemanticColors
+import com.example.ui.theme.MotionTokens
 import com.example.ui.theme.ThemeMode
 import com.example.ui.viewmodel.AturDuitUiState
 import com.example.ui.viewmodel.SettingsSection
+import com.example.update.AppUpdateDownloadState
 import com.example.update.AppUpdateStatus
 import kotlin.math.roundToInt
 
@@ -109,10 +122,10 @@ fun SettingsScreen(
     section: SettingsSection,
     uiState: AturDuitUiState,
     onSelectThemeMode: (ThemeMode) -> Unit,
-    onSelectAiConnectionMode: (AiConnectionMode) -> Unit = {},
-    onSaveCustomAiApiKey: (String) -> String? = { null },
+    onSaveAiCredentials: (String, AiApiFormat, String) -> String? = { _, _, _ -> null },
     onClearCustomAiApiKey: () -> Unit = {},
-    onSelectAiModelPreset: (AiModelPreset, String) -> Unit = { _, _ -> },
+    onImportAiModels: (String, AiApiFormat, String) -> Unit = { _, _, _ -> },
+    onSelectAiModel: (String) -> String? = { null },
     onSaveGeneralSettings: (totalTarget: Long, bufferRatio: Int) -> Unit,
     onAddExpenseCategory: (String) -> String?,
     onRenameExpenseCategory: (String, String) -> String?,
@@ -128,9 +141,11 @@ fun SettingsScreen(
     onExportJsonClick: () -> Unit,
     onExportCsvClick: () -> Unit,
     onImportJsonClick: () -> Unit,
-    onSaveAppUpdateRepo: (String) -> String? = { null },
     onToggleAutoUpdateCheck: (Boolean) -> Unit = {},
     onCheckForAppUpdate: () -> Unit = {},
+    onStartInAppUpdate: () -> Unit = {},
+    onCancelInAppUpdate: () -> Unit = {},
+    onInstallReadyUpdate: () -> Unit = {},
     onOpenUpdateDownload: (String) -> Unit = {},
     onResetAllData: () -> Unit,
     onRunBuiltInTests: () -> Unit,
@@ -138,6 +153,7 @@ fun SettingsScreen(
 ) {
     val sem = LocalSemanticColors.current
     val isDark = LocalIsDarkTheme.current
+    val isReducedMotion = rememberReducedMotion()
     val lockState = uiState.appLockState
 
     var showResetConfirm by remember { mutableStateOf(false) }
@@ -322,15 +338,16 @@ fun SettingsScreen(
             }
         }
 
-        // 0b. KONFIGURASI AI (SUMBER KONEKSI, API KEY, DAN PILIHAN MODEL)
+        // 0b. KONFIGURASI AI (ENDPOINT, API KEY, DAN IMPORT MODEL)
         if (section == SettingsSection.AiConfig) {
             item(key = "settings_ai_config") {
                 AiConfigSettingsSection(
                     aiConfig = uiState.aiConfig,
-                    onSelectConnectionMode = onSelectAiConnectionMode,
-                    onSaveCustomApiKey = onSaveCustomAiApiKey,
-                    onClearCustomApiKey = onClearCustomAiApiKey,
-                    onSelectModelPreset = onSelectAiModelPreset
+                    importState = uiState.aiModelImportState,
+                    onSaveCredentials = onSaveAiCredentials,
+                    onClearApiKey = onClearCustomAiApiKey,
+                    onImportModels = onImportAiModels,
+                    onSelectModel = onSelectAiModel
                 )
             }
         }
@@ -719,15 +736,12 @@ fun SettingsScreen(
             }
         }
 
-        // 5b. PEMBARUAN APLIKASI (GITHUB RELEASES)
+        // 5b. PEMBARUAN APLIKASI (GITHUB RELEASES - adrnhvis/duitku)
         if (section == SettingsSection.AppUpdate) {
             item(key = "settings_app_update") {
                 val updateConfig = uiState.appUpdateConfig
                 val updateStatus = uiState.appUpdateStatus
-                var repoInput by remember(updateConfig.repoSlug) {
-                    mutableStateOf(updateConfig.repoSlug)
-                }
-                var repoError by remember { mutableStateOf<String?>(null) }
+                val downloadState = uiState.appUpdateDownloadState
 
                 SettingsGroupHeader("PEMBARUAN APLIKASI")
                 Spacer(modifier = Modifier.height(8.dp))
@@ -744,18 +758,30 @@ fun SettingsScreen(
                             )
                             Text(
                                 text = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono),
                                 color = sem.mutedText
                             )
                         }
-                        when (updateStatus) {
-                            is AppUpdateStatus.UpdateAvailable -> {
+                        when {
+                            downloadState is AppUpdateDownloadState.Downloading -> {
+                                StatusPillBadge(
+                                    text = "Mengunduh",
+                                    isSuccess = false
+                                )
+                            }
+                            downloadState is AppUpdateDownloadState.ReadyToInstall -> {
+                                StatusPillBadge(
+                                    text = "Siap Pasang",
+                                    isSuccess = true
+                                )
+                            }
+                            updateStatus is AppUpdateStatus.UpdateAvailable -> {
                                 StatusPillBadge(
                                     text = "Baru ${updateStatus.release.tagName}",
                                     isSuccess = false
                                 )
                             }
-                            is AppUpdateStatus.UpToDate -> {
+                            updateStatus is AppUpdateStatus.UpToDate -> {
                                 StatusPillBadge(
                                     text = "Terbaru",
                                     isSuccess = true
@@ -767,44 +793,44 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
                     HorizontalDivider(color = sem.cardBorder.copy(alpha = 0.7f))
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
-                    OutlinedTextField(
-                        value = repoInput,
-                        onValueChange = {
-                            repoInput = it
-                            repoError = null
-                        },
-                        label = { Text("Repositori GitHub (owner/repo atau URL)") },
-                        placeholder = { Text("Contoh: username/atur-duit-harian") },
-                        singleLine = true,
-                        isError = repoError != null,
-                        supportingText = repoError?.let { err -> { Text(err) } },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("update_repo_input")
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        OutlinedButton(
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Sumber Pembaruan Resmi",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "GitHub Releases · ${AppUpdateEngine.DEFAULT_REPO_SLUG}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono),
+                                color = sem.mutedText
+                            )
+                        }
+                        TextButton(
                             onClick = {
-                                val err = onSaveAppUpdateRepo(repoInput)
-                                repoError = err
+                                onOpenUpdateDownload(AppUpdateEngine.DEFAULT_RELEASES_PAGE_URL)
                             },
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
-                                .testTag("save_update_repo_button"),
-                            shape = MaterialTheme.shapes.small
+                                .testTag("open_github_releases_link_button")
                         ) {
-                            Text("Simpan Repo")
+                            Text("GitHub")
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = "Buka halaman GitHub Releases",
+                                modifier = Modifier.size(16.dp)
+                            )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                     HorizontalDivider(color = sem.cardBorder.copy(alpha = 0.7f))
                     Spacer(modifier = Modifier.height(8.dp))
 
@@ -822,7 +848,7 @@ fun SettingsScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Periksa rilis GitHub terbaru saat membuka aplikasi",
+                                text = "Tampilkan peringatan saat ada rilis terbaru di GitHub",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = sem.mutedText
                             )
@@ -838,7 +864,8 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(12.dp))
                     Button(
                         onClick = onCheckForAppUpdate,
-                        enabled = updateStatus !is AppUpdateStatus.Checking && updateConfig.repoSlug.isNotBlank(),
+                        enabled = updateStatus !is AppUpdateStatus.Checking &&
+                            downloadState !is AppUpdateDownloadState.Downloading,
                         shape = MaterialTheme.shapes.small,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -852,7 +879,7 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Memeriksa GitHub Releases...")
+                            Text("Memeriksa Rilis GitHub...")
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
@@ -866,6 +893,7 @@ fun SettingsScreen(
 
                     when (updateStatus) {
                         is AppUpdateStatus.UpdateAvailable -> {
+                            val release = updateStatus.release
                             Spacer(modifier = Modifier.height(14.dp))
                             Surface(
                                 shape = MaterialTheme.shapes.small,
@@ -885,50 +913,231 @@ fun SettingsScreen(
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = "Tersedia ${updateStatus.release.title}",
+                                            text = buildString {
+                                                append("Tersedia ${release.title}")
+                                                if (release.isPreRelease) append(" (Beta)")
+                                            },
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = "Tag rilis: ${updateStatus.release.tagName}" +
-                                            if (!updateStatus.release.apkFileName.isNullOrBlank()) {
-                                                " • File: ${updateStatus.release.apkFileName}"
-                                            } else "",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        text = buildString {
+                                            append("Tag: ${release.tagName}")
+                                            if (!release.apkFileName.isNullOrBlank()) {
+                                                append(" • ${release.apkFileName}")
+                                            }
+                                            val sizeBytes = release.apkSizeBytes
+                                            if (sizeBytes != null && sizeBytes > 0L) {
+                                                append(" (${AppUpdateEngine.formatBytesReadable(sizeBytes)})")
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
                                         color = sem.mutedText
                                     )
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Text(
-                                        text = AppUpdateEngine.cleanChangelogSnippet(updateStatus.release.changelog),
+                                        text = AppUpdateEngine.cleanChangelogSnippet(release.changelog),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Spacer(modifier = Modifier.height(12.dp))
-                                    Button(
-                                        onClick = {
-                                            onOpenUpdateDownload(updateStatus.release.preferredDownloadUrl)
-                                        },
-                                        shape = MaterialTheme.shapes.small,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
-                                            .testTag("download_update_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.OpenInNew,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            if (!updateStatus.release.apkDownloadUrl.isNullOrBlank()) {
-                                                "Unduh APK di Browser"
+
+                                    AnimatedContent(
+                                        targetState = downloadState,
+                                        transitionSpec = {
+                                            if (isReducedMotion) {
+                                                fadeIn() togetherWith fadeOut()
                                             } else {
-                                                "Buka Halaman Release di Browser"
+                                                fadeIn(MotionTokens.tweenSmooth(180)) togetherWith
+                                                    fadeOut(MotionTokens.tweenExit(140))
                                             }
-                                        )
+                                        },
+                                        label = "settings_update_download_state"
+                                    ) { dlState ->
+                                        when (dlState) {
+                                            is AppUpdateDownloadState.Downloading -> {
+                                                val fraction = dlState.progressFraction
+                                                val animatedFraction by animateFloatAsState(
+                                                    targetValue = fraction ?: 0f,
+                                                    animationSpec = if (isReducedMotion) snap() else MotionTokens.tweenSmooth(160),
+                                                    label = "settings_update_progress"
+                                                )
+                                                val progressInfo = buildString {
+                                                    if (fraction != null) {
+                                                        append("${(fraction * 100).toInt()}% • ")
+                                                    }
+                                                    append(AppUpdateEngine.formatBytesReadable(dlState.downloadedBytes))
+                                                    val total = dlState.totalBytes
+                                                    if (total != null && total > 0L) {
+                                                        append(" / ")
+                                                        append(AppUpdateEngine.formatBytesReadable(total))
+                                                    }
+                                                }
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("settings_update_downloading_box")
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = "Mengunduh APK...",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                        Text(
+                                                            text = progressInfo,
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                                            color = sem.mutedText
+                                                        )
+                                                    }
+                                                    Spacer(modifier = Modifier.height(8.dp))
+                                                    if (fraction != null) {
+                                                        LinearProgressIndicator(
+                                                            progress = { animatedFraction },
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .height(8.dp)
+                                                                .clip(RoundedCornerShape(999.dp)),
+                                                            strokeCap = StrokeCap.Round
+                                                        )
+                                                    } else {
+                                                        LinearProgressIndicator(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .height(8.dp)
+                                                                .clip(RoundedCornerShape(999.dp)),
+                                                            strokeCap = StrokeCap.Round
+                                                        )
+                                                    }
+                                                    Spacer(modifier = Modifier.height(10.dp))
+                                                    OutlinedButton(
+                                                        onClick = onCancelInAppUpdate,
+                                                        shape = MaterialTheme.shapes.small,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("cancel_update_download_button")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Close,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                        Text("Batal Mengunduh")
+                                                    }
+                                                }
+                                            }
+
+                                            is AppUpdateDownloadState.ReadyToInstall -> {
+                                                Column(modifier = Modifier.fillMaxWidth()) {
+                                                    AlertBanner(tone = BannerTone.Success) {
+                                                        Text(
+                                                            text = "APK ${dlState.tagName} selesai diunduh dan siap dipasang.",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                    }
+                                                    Spacer(modifier = Modifier.height(10.dp))
+                                                    Button(
+                                                        onClick = onInstallReadyUpdate,
+                                                        shape = MaterialTheme.shapes.small,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("install_ready_update_button")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.InstallMobile,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                        Text("Pasang Pembaruan")
+                                                    }
+                                                }
+                                            }
+
+                                            else -> {
+                                                Column(modifier = Modifier.fillMaxWidth()) {
+                                                    if (dlState is AppUpdateDownloadState.Error) {
+                                                        AlertBanner(tone = BannerTone.Danger) {
+                                                            Text(
+                                                                text = dlState.message,
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                fontWeight = FontWeight.Medium
+                                                            )
+                                                        }
+                                                        Spacer(modifier = Modifier.height(10.dp))
+                                                    }
+
+                                                    if (!release.apkDownloadUrl.isNullOrBlank()) {
+                                                        Button(
+                                                            onClick = onStartInAppUpdate,
+                                                            shape = MaterialTheme.shapes.small,
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .heightIn(min = 48.dp)
+                                                                .testTag("download_update_button")
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Download,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                            Spacer(modifier = Modifier.width(8.dp))
+                                                            Text(
+                                                                if (dlState is AppUpdateDownloadState.Error) {
+                                                                    "Coba Unduh Ulang"
+                                                                } else {
+                                                                    "Update Sekarang"
+                                                                }
+                                                            )
+                                                        }
+                                                        Spacer(modifier = Modifier.height(8.dp))
+                                                        OutlinedButton(
+                                                            onClick = { onOpenUpdateDownload(release.htmlUrl) },
+                                                            shape = MaterialTheme.shapes.small,
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .heightIn(min = 48.dp)
+                                                                .testTag("open_release_browser_button")
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                            Spacer(modifier = Modifier.width(8.dp))
+                                                            Text("Buka Halaman Release di GitHub")
+                                                        }
+                                                    } else {
+                                                        Button(
+                                                            onClick = { onOpenUpdateDownload(release.htmlUrl) },
+                                                            shape = MaterialTheme.shapes.small,
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .heightIn(min = 48.dp)
+                                                                .testTag("download_update_button")
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                            Spacer(modifier = Modifier.width(8.dp))
+                                                            Text("Buka Halaman Release di GitHub")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -938,7 +1147,12 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.height(12.dp))
                             AlertBanner(tone = BannerTone.Success) {
                                 Text(
-                                    text = "Anda sudah menggunakan versi terbaru (v${updateStatus.currentVersion}).",
+                                    text = buildString {
+                                        append("Anda sudah menggunakan versi terbaru (v${updateStatus.currentVersion}).")
+                                        if (!updateStatus.latestTag.isNullOrBlank()) {
+                                            append(" Rilis GitHub terkini: ${updateStatus.latestTag}.")
+                                        }
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Medium
                                 )
@@ -961,7 +1175,7 @@ fun SettingsScreen(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 SettingsFootnote(
-                    text = "Saat ada push atau rilis baru di GitHub, GitHub Actions otomatis membuat APK di halaman GitHub Releases. Ketuk tombol unduh untuk mengambil APK terbaru lewat browser."
+                    text = "Aplikasi otomatis memeriksa pembaruan dari github.com/adrnhvis/duitku/releases. Saat ada versi baru, ketuk Update Sekarang untuk mengunduh APK dengan progres di dalam aplikasi lalu memasangnya lewat dialog Android."
                 )
             }
         }

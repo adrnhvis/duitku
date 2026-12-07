@@ -7,7 +7,6 @@ import com.example.domain.model.AppDataSnapshot
 import com.example.domain.model.DailyExpenseRecord
 import com.example.domain.model.ExpenseCategory
 import com.example.domain.model.ExpenseEntry
-import com.google.firebase.ai.type.Schema
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -384,23 +383,6 @@ class FirebaseFinancialAdviceService(
     private val aiConfigStorage: AiConfigStorage = InMemoryAiConfigStorage()
 ) : FinancialAdviceProvider {
 
-    private val adviceSchema = Schema.obj(
-        properties = mapOf(
-            "headline" to Schema.string(description = "Ringkasan kondisi keuangan hari ini dalam 1 kalimat singkat."),
-            "focusTag" to Schema.string(description = "Label fokus singkat 2-3 kata seperti Hemat Pengeluaran atau Perkuat Penyangga."),
-            "tips" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "title" to Schema.string(description = "Judul singkat tip harian."),
-                        "detail" to Schema.string(description = "Penjelasan praktis 1-2 kalimat yang merujuk ke data pengeluaran atau pos pengguna.")
-                    )
-                ),
-                description = "Tepat 3 saran atau tips keuangan harian yang dipersonalisasi."
-            ),
-            "nextAction" to Schema.string(description = "Satu langkah aksi prioritas yang bisa langsung dilakukan hari ini.")
-        )
-    )
-
     private val restAdviceSchema = RestSchemaNode.Obj(
         properties = mapOf(
             "headline" to RestSchemaNode.Str(description = "Ringkasan kondisi keuangan hari ini dalam 1 kalimat singkat."),
@@ -424,30 +406,15 @@ class FirebaseFinancialAdviceService(
         val prompt = FinancialAdvicePromptBuilder.buildPrompt(context)
         val config = aiConfigStorage.loadConfig()
 
-        val jsonText = if (config.connectionMode == AiConnectionMode.CUSTOM_API_KEY) {
-            GeminiRestClient.generateJson(
-                apiKey = aiConfigStorage.loadCustomApiKey(),
-                modelId = config.resolvedModelId(),
-                prompt = prompt,
-                schema = restAdviceSchema,
-                maxOutputTokens = MAX_OUTPUT_TOKENS
-            )
-        } else {
-            AiModelRunner.generateFirebaseJsonStream(
-                preset = config.modelPreset,
-                schema = adviceSchema,
-                maxOutputTokens = MAX_OUTPUT_TOKENS
-            ) { activeModel ->
-                val buffer = StringBuilder()
-                activeModel.generateContentStream(prompt).collect { chunk ->
-                    val delta = chunk.text
-                    if (!delta.isNullOrEmpty()) {
-                        buffer.append(delta)
-                    }
-                }
-                buffer.toString()
-            }
-        }
+        val jsonText = GeminiRestClient.generateJson(
+            baseUrl = config.normalizedBaseUrl,
+            apiFormat = config.apiFormat,
+            apiKey = aiConfigStorage.loadCustomApiKey(),
+            modelId = config.resolvedModelId(),
+            prompt = prompt,
+            schema = restAdviceSchema,
+            maxOutputTokens = MAX_OUTPUT_TOKENS
+        )
 
         if (jsonText.isBlank()) {
             throw IllegalStateException("Model AI mengembalikan respons kosong.")

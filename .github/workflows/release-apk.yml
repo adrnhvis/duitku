@@ -31,6 +31,9 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
@@ -67,6 +70,7 @@ jobs:
       - name: Run unit tests
         run: |
           $GRADLE_CMD :app:testDebugUnitTest \
+            --tests "com.example.ExampleUnitTest" \
             --tests "com.example.AllocationEngineTest" \
             --tests "com.example.DailyExpenseEngineTest" \
             --tests "com.example.DailyExpenseFundingTest" \
@@ -79,7 +83,11 @@ jobs:
             --tests "com.example.ReportAnalyticsAndSearchEngineTest" \
             --tests "com.example.AppLockServiceTest" \
             --tests "com.example.ThemePreferenceTest" \
-            --tests "com.example.AiConfigAndDiagnosticsTest"
+            --tests "com.example.AiConfigAndDiagnosticsTest" \
+            --tests "com.example.AiExpensePromptBuilderTest" \
+            --tests "com.example.FinancialAdvicePromptBuilderTest" \
+            --tests "com.example.NotificationServiceTest" \
+            --tests "com.example.OnboardingStorageTest"
 
       - name: Build Android APK
         id: build_apk
@@ -92,16 +100,39 @@ jobs:
         run: |
           mkdir -p release-artifacts
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            test -s my-upload-key.jks
             export KEYSTORE_PATH="$(pwd)/my-upload-key.jks"
-            $GRADLE_CMD :app:assembleRelease
+            $GRADLE_CMD :app:assembleRelease \
+              -PAPP_VERSION_NAME="${{ steps.meta.outputs.version_name }}" \
+              -PAPP_VERSION_CODE="${{ steps.meta.outputs.version_code }}" \
+              --stacktrace
             APK_SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
             APK_OUT="release-artifacts/atur-duit-harian-${{ steps.meta.outputs.tag_name }}-release.apk"
           else
-            $GRADLE_CMD :app:assembleDebug
+            if [ ! -f debug.keystore ] && [ -s debug.keystore.base64 ]; then
+              tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore || rm -f debug.keystore
+            fi
+            if [ ! -s debug.keystore ]; then
+              rm -f debug.keystore
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+            $GRADLE_CMD :app:assembleDebug \
+              -PAPP_VERSION_NAME="${{ steps.meta.outputs.version_name }}" \
+              -PAPP_VERSION_CODE="${{ steps.meta.outputs.version_code }}" \
+              --stacktrace
             APK_SRC=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
             APK_OUT="release-artifacts/atur-duit-harian-${{ steps.meta.outputs.tag_name }}-debug.apk"
           fi
+          test -n "$APK_SRC" && test -f "$APK_SRC"
           cp "$APK_SRC" "$APK_OUT"
           echo "apk_path=${APK_OUT}" >> "$GITHUB_OUTPUT"
 

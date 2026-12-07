@@ -62,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import com.example.R
 import com.example.ai.AiExpenseDraftItem
 import com.example.ai.ReceiptImageLoader
@@ -127,7 +128,7 @@ fun AiQuickExpenseScreen(
             isDecodingImage = false
         } else {
             isDecodingImage = true
-            val decoded = ReceiptImageLoader.loadScaledBitmap(context, Uri.parse(imageUriString))
+            val decoded = ReceiptImageLoader.loadScaledBitmap(context, imageUriString.toUri())
             previewBitmap = decoded
             isDecodingImage = false
             if (decoded == null) {
@@ -241,6 +242,44 @@ fun AiQuickExpenseScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = sem.mutedText
                 )
+
+                if (!uiState.aiConfig.isConfigured) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    AlertBanner(
+                        tone = BannerTone.Warning,
+                        modifier = Modifier.testTag("ai_quick_missing_config_banner")
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "API Key & Model AI Wajib Diatur",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Masukkan Base URL, API Key Anda sendiri, lalu impor atau pilih model terlebih dahulu.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Button(
+                                onClick = onOpenAiSettings,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("ai_quick_setup_config_button"),
+                                shape = MaterialTheme.shapes.small
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Buka Konfigurasi AI", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(12.dp))
                 OutlinedTextField(

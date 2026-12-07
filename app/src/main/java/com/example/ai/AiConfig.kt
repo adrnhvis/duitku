@@ -1,104 +1,196 @@
 package com.example.ai
 
 import android.content.Context
+import androidx.core.content.edit
+import java.net.URI
 
-enum class AiConnectionMode(
+enum class AiApiFormat(
     val key: String,
     val label: String,
+    val shortLabel: String,
     val description: String
 ) {
-    FIREBASE_DEFAULT(
-        key = "firebase_default",
-        label = "Bawaan Aplikasi (Firebase AI Logic)",
-        description = "Terhubung otomatis via App Check tanpa perlu memasukkan API key"
+    AUTO(
+        key = "auto",
+        label = "Otomatis",
+        shortLabel = "Auto",
+        description = "Deteksi format Gemini, OpenAI-compatible, atau Claude dari Base URL"
     ),
-    CUSTOM_API_KEY(
-        key = "custom_api_key",
-        label = "API Key Gemini Sendiri",
-        description = "Gunakan kunci Gemini pribadi dan ganti kapan saja sesuai kebutuhan"
+    GEMINI(
+        key = "gemini",
+        label = "Gemini API",
+        shortLabel = "Gemini",
+        description = "Google Gemini REST (/v1beta/models, header x-goog-api-key)"
+    ),
+    OPENAI_COMPATIBLE(
+        key = "openai",
+        label = "OpenAI-Compatible",
+        shortLabel = "OpenAI",
+        description = "OpenAI, OpenRouter, DeepSeek, Groq, atau proxy /chat/completions"
+    ),
+    ANTHROPIC_CLAUDE(
+        key = "claude",
+        label = "Claude (Anthropic)",
+        shortLabel = "Claude",
+        description = "Anthropic Claude REST (/v1/messages, header x-api-key)"
     );
 
     companion object {
-        fun fromKey(raw: String?): AiConnectionMode {
+        fun fromKey(raw: String?): AiApiFormat {
             val clean = raw?.trim()
-            return entries.find { it.key.equals(clean, ignoreCase = true) } ?: FIREBASE_DEFAULT
+            return entries.find { it.key.equals(clean, ignoreCase = true) } ?: AUTO
         }
     }
 }
 
-enum class AiModelPreset(
-    val key: String,
-    val modelId: String,
+enum class AiProviderPreset(
     val label: String,
-    val description: String,
-    val supportsFirebase: Boolean
+    val baseUrl: String,
+    val apiFormat: AiApiFormat,
+    val keyPlaceholder: String,
+    val modelPlaceholder: String
 ) {
-    AUTO_HYDROGEN(
-        key = "auto_hydrogen",
-        modelId = "gemini-4-hydrogen",
-        label = "Otomatis Seimbang (Gemini 4 Hydrogen)",
-        description = "Cerdas & akurat untuk saran maupun struk, otomatis cadangan ke Flash-Lite",
-        supportsFirebase = true
+    GEMINI(
+        label = "Gemini",
+        baseUrl = AiConfig.DEFAULT_GEMINI_BASE_URL,
+        apiFormat = AiApiFormat.GEMINI,
+        keyPlaceholder = "AIza...",
+        modelPlaceholder = "gemini-2.5-flash"
     ),
-    FLASH_LITE(
-        key = "flash_lite",
-        modelId = "gemini-3.5-flash-lite",
-        label = "Cepat & Hemat (Gemini 3.5 Flash-Lite)",
-        description = "Waktu respons paling cepat dan lebih hemat pemakaian kuota",
-        supportsFirebase = true
+    OPENAI(
+        label = "OpenAI",
+        baseUrl = "https://api.openai.com/v1",
+        apiFormat = AiApiFormat.OPENAI_COMPATIBLE,
+        keyPlaceholder = "sk-...",
+        modelPlaceholder = "gpt-4o-mini"
     ),
-    FLASH_38(
-        key = "flash_38",
-        modelId = "gemini-3.8-flash",
-        label = "Serbaguna (Gemini 3.8 Flash)",
-        description = "Alternatif stabil untuk analisis catatan dan gambar struk",
-        supportsFirebase = true
+    CLAUDE(
+        label = "Claude",
+        baseUrl = "https://api.anthropic.com/v1",
+        apiFormat = AiApiFormat.ANTHROPIC_CLAUDE,
+        keyPlaceholder = "sk-ant-...",
+        modelPlaceholder = "claude-sonnet-4-20250514"
     ),
-    CUSTOM_MODEL(
-        key = "custom_model",
-        modelId = "",
-        label = "Model Kustom (Khusus API Key Sendiri)",
-        description = "Tentukan nama ID model Gemini sendiri saat memakai API key pribadi",
-        supportsFirebase = false
-    );
+    OPENROUTER(
+        label = "OpenRouter",
+        baseUrl = "https://openrouter.ai/api/v1",
+        apiFormat = AiApiFormat.OPENAI_COMPATIBLE,
+        keyPlaceholder = "sk-or-...",
+        modelPlaceholder = "google/gemini-2.5-flash"
+    )
+}
 
-    companion object {
-        fun fromKey(raw: String?): AiModelPreset {
-            val clean = raw?.trim()
-            return entries.find { it.key.equals(clean, ignoreCase = true) } ?: AUTO_HYDROGEN
+data class ImportedAiModel(
+    val id: String,
+    val displayName: String = ""
+) {
+    fun secondaryLabel(): String? {
+        val cleanName = displayName.trim()
+        return if (cleanName.isNotEmpty() && !cleanName.equals(id, ignoreCase = true)) {
+            cleanName
+        } else {
+            null
         }
     }
 }
 
 data class AiConfig(
-    val connectionMode: AiConnectionMode = AiConnectionMode.FIREBASE_DEFAULT,
-    val modelPreset: AiModelPreset = AiModelPreset.AUTO_HYDROGEN,
-    val customModelId: String = "",
+    val baseUrl: String = DEFAULT_GEMINI_BASE_URL,
+    val apiFormat: AiApiFormat = AiApiFormat.AUTO,
+    val selectedModelId: String = "",
+    val importedModels: List<ImportedAiModel> = emptyList(),
     val hasCustomApiKey: Boolean = false,
     val maskedApiKey: String = ""
 ) {
-    fun resolvedModelId(): String {
-        return if (connectionMode == AiConnectionMode.CUSTOM_API_KEY &&
-            modelPreset == AiModelPreset.CUSTOM_MODEL
-        ) {
-            customModelId.trim().ifEmpty { AiModelPreset.FLASH_LITE.modelId }
-        } else if (!modelPreset.supportsFirebase && connectionMode == AiConnectionMode.FIREBASE_DEFAULT) {
-            AiModelPreset.AUTO_HYDROGEN.modelId
-        } else {
-            modelPreset.modelId.ifEmpty { AiModelPreset.AUTO_HYDROGEN.modelId }
-        }
+    val normalizedBaseUrl: String
+        get() = normalizeBaseUrl(baseUrl).ifBlank { DEFAULT_GEMINI_BASE_URL }
+
+    fun effectiveFormat(): AiApiFormat {
+        return resolveApiFormat(normalizedBaseUrl, apiFormat)
     }
 
+    fun resolvedModelId(): String = selectedModelId.trim()
+
+    val isConfigured: Boolean
+        get() = hasCustomApiKey && normalizedBaseUrl.isNotBlank() && resolvedModelId().isNotEmpty()
+
     fun summaryBadgeLabel(): String {
-        val sourceShort = if (connectionMode == AiConnectionMode.CUSTOM_API_KEY) {
-            if (hasCustomApiKey) "Key Sendiri" else "Key Belum Diisi"
-        } else {
-            "Bawaan Firebase"
+        if (!hasCustomApiKey) {
+            return "API Key belum diisi • Atur di Konfigurasi AI"
         }
-        return "$sourceShort • ${resolvedModelId()}"
+        val model = resolvedModelId()
+        val fmtLabel = effectiveFormat().shortLabel
+        return if (model.isEmpty()) {
+            "$fmtLabel • Belum ada model dipilih"
+        } else {
+            "$fmtLabel • $model"
+        }
     }
 
     companion object {
+        const val DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+
+        fun normalizeBaseUrl(rawUrl: String): String {
+            var clean = rawUrl.trim()
+            while (clean.endsWith('/')) {
+                clean = clean.dropLast(1)
+            }
+            if (clean.isEmpty()) return ""
+
+            // Strip accidental full-endpoint suffixes if pasted by user
+            val endpointSuffixes = listOf(
+                "/chat/completions",
+                "/completions",
+                "/messages",
+                "/models"
+            )
+            val lower = clean.lowercase()
+            for (suffix in endpointSuffixes) {
+                if (lower.endsWith(suffix)) {
+                    clean = clean.dropLast(suffix.length).trimEnd('/')
+                    break
+                }
+            }
+            return clean
+        }
+
+        fun validateBaseUrl(rawUrl: String): Result<String> {
+            val normalized = normalizeBaseUrl(rawUrl)
+            if (normalized.isEmpty()) {
+                return Result.failure(IllegalArgumentException("Base URL wajib diisi."))
+            }
+            if (!normalized.startsWith("https://", ignoreCase = true) &&
+                !normalized.startsWith("http://", ignoreCase = true)
+            ) {
+                return Result.failure(
+                    IllegalArgumentException("Base URL harus diawali http:// atau https://.")
+                )
+            }
+            return try {
+                val uri = URI(normalized)
+                val host = uri.host?.trim().orEmpty()
+                if (host.isEmpty()) {
+                    Result.failure(IllegalArgumentException("Host pada Base URL tidak valid."))
+                } else {
+                    Result.success(normalized)
+                }
+            } catch (_: Exception) {
+                Result.failure(IllegalArgumentException("Format Base URL tidak valid."))
+            }
+        }
+
+        fun resolveApiFormat(baseUrl: String, configuredFormat: AiApiFormat): AiApiFormat {
+            if (configuredFormat != AiApiFormat.AUTO) return configuredFormat
+            val lower = baseUrl.trim().lowercase()
+            return when {
+                "anthropic.com" in lower -> AiApiFormat.ANTHROPIC_CLAUDE
+                "generativelanguage.googleapis.com" in lower -> AiApiFormat.GEMINI
+                "aiplatform.googleapis.com" in lower -> AiApiFormat.GEMINI
+                "/v1beta" in lower && "openai" !in lower -> AiApiFormat.GEMINI
+                else -> AiApiFormat.OPENAI_COMPATIBLE
+            }
+        }
+
         fun maskApiKey(rawKey: String): String {
             val clean = rawKey.trim()
             if (clean.isEmpty()) return ""
@@ -108,15 +200,43 @@ data class AiConfig(
                 "${clean.take(4)}••••${clean.takeLast(4)}"
             }
         }
+
+        fun pickPreferredModelId(models: List<ImportedAiModel>): String {
+            if (models.isEmpty()) return ""
+            val preferredPatterns = listOf(
+                "gemini-2.5-flash",
+                "gemini-2.0-flash",
+                "gemini-1.5-flash",
+                "gpt-4o-mini",
+                "gpt-4.1-mini",
+                "claude-sonnet-4",
+                "claude-3-5-haiku",
+                "claude-3-5-sonnet",
+                "flash",
+                "mini",
+                "sonnet",
+                "haiku"
+            )
+            for (pattern in preferredPatterns) {
+                val match = models.firstOrNull {
+                    it.id.contains(pattern, ignoreCase = true) &&
+                        !it.id.contains("tts", ignoreCase = true) &&
+                        !it.id.contains("image", ignoreCase = true) &&
+                        !it.id.contains("embedding", ignoreCase = true)
+                }
+                if (match != null) return match.id
+            }
+            return models.first().id
+        }
     }
 }
 
 interface AiConfigStorage {
     fun loadConfig(): AiConfig
     fun loadCustomApiKey(): String
-    fun saveConnectionMode(mode: AiConnectionMode)
-    fun saveModelSelection(preset: AiModelPreset, customModelId: String = "")
-    fun saveCustomApiKey(apiKey: String)
+    fun saveEndpointAndKey(baseUrl: String, apiFormat: AiApiFormat, apiKey: String? = null)
+    fun saveSelectedModelId(modelId: String)
+    fun saveImportedModels(models: List<ImportedAiModel>)
     fun clearCustomApiKey()
 }
 
@@ -124,17 +244,21 @@ class AndroidAiConfigStorage(context: Context) : AiConfigStorage {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     override fun loadConfig(): AiConfig {
-        val mode = AiConnectionMode.fromKey(prefs.getString(KEY_CONNECTION_MODE, null))
-        var preset = AiModelPreset.fromKey(prefs.getString(KEY_MODEL_PRESET, null))
-        val customModel = prefs.getString(KEY_CUSTOM_MODEL_ID, "").orEmpty().trim()
+        val rawBaseUrl = prefs.getString(KEY_BASE_URL, null)
+            ?.let { AiConfig.normalizeBaseUrl(it) }
+            ?.ifBlank { AiConfig.DEFAULT_GEMINI_BASE_URL }
+            ?: AiConfig.DEFAULT_GEMINI_BASE_URL
+        val apiFormat = AiApiFormat.fromKey(prefs.getString(KEY_API_FORMAT, null))
+        val selectedModel = prefs.getString(KEY_SELECTED_MODEL_ID, null)
+            ?: prefs.getString(LEGACY_KEY_CUSTOM_MODEL_ID, "").orEmpty()
         val rawKey = prefs.getString(KEY_CUSTOM_API_KEY, "").orEmpty().trim()
-        if (mode == AiConnectionMode.FIREBASE_DEFAULT && !preset.supportsFirebase) {
-            preset = AiModelPreset.AUTO_HYDROGEN
-        }
+        val imported = decodeImportedModels(prefs.getString(KEY_IMPORTED_MODELS, "").orEmpty())
+
         return AiConfig(
-            connectionMode = mode,
-            modelPreset = preset,
-            customModelId = customModel,
+            baseUrl = rawBaseUrl,
+            apiFormat = apiFormat,
+            selectedModelId = selectedModel.trim(),
+            importedModels = imported,
             hasCustomApiKey = rawKey.isNotEmpty(),
             maskedApiKey = AiConfig.maskApiKey(rawKey)
         )
@@ -144,37 +268,75 @@ class AndroidAiConfigStorage(context: Context) : AiConfigStorage {
         return prefs.getString(KEY_CUSTOM_API_KEY, "").orEmpty().trim()
     }
 
-    override fun saveConnectionMode(mode: AiConnectionMode) {
-        prefs.edit().putString(KEY_CONNECTION_MODE, mode.key).apply()
+    override fun saveEndpointAndKey(baseUrl: String, apiFormat: AiApiFormat, apiKey: String?) {
+        val normalizedUrl = AiConfig.normalizeBaseUrl(baseUrl)
+            .ifBlank { AiConfig.DEFAULT_GEMINI_BASE_URL }
+        prefs.edit {
+            putString(KEY_BASE_URL, normalizedUrl)
+            putString(KEY_API_FORMAT, apiFormat.key)
+            if (apiKey != null) {
+                putString(KEY_CUSTOM_API_KEY, apiKey.trim())
+            }
+        }
     }
 
-    override fun saveModelSelection(preset: AiModelPreset, customModelId: String) {
-        prefs.edit()
-            .putString(KEY_MODEL_PRESET, preset.key)
-            .putString(KEY_CUSTOM_MODEL_ID, customModelId.trim())
-            .apply()
+    override fun saveSelectedModelId(modelId: String) {
+        prefs.edit {
+            putString(KEY_SELECTED_MODEL_ID, modelId.trim())
+        }
     }
 
-    override fun saveCustomApiKey(apiKey: String) {
-        val clean = apiKey.trim()
-        prefs.edit()
-            .putString(KEY_CUSTOM_API_KEY, clean)
-            .apply()
+    override fun saveImportedModels(models: List<ImportedAiModel>) {
+        prefs.edit {
+            putString(KEY_IMPORTED_MODELS, encodeImportedModels(models))
+        }
     }
 
     override fun clearCustomApiKey() {
-        prefs.edit()
-            .remove(KEY_CUSTOM_API_KEY)
-            .putString(KEY_CONNECTION_MODE, AiConnectionMode.FIREBASE_DEFAULT.key)
-            .apply()
+        prefs.edit {
+            remove(KEY_CUSTOM_API_KEY)
+            remove(KEY_IMPORTED_MODELS)
+        }
     }
 
     companion object {
         private const val PREFS_NAME = "atur_duit_ai_config"
-        private const val KEY_CONNECTION_MODE = "ai_connection_mode"
-        private const val KEY_MODEL_PRESET = "ai_model_preset"
-        private const val KEY_CUSTOM_MODEL_ID = "ai_custom_model_id"
+        private const val KEY_BASE_URL = "ai_base_url"
+        private const val KEY_API_FORMAT = "ai_api_format"
+        private const val KEY_SELECTED_MODEL_ID = "ai_selected_model_id"
+        private const val LEGACY_KEY_CUSTOM_MODEL_ID = "ai_custom_model_id"
+        private const val KEY_IMPORTED_MODELS = "ai_imported_models_v1"
         private const val KEY_CUSTOM_API_KEY = "ai_custom_api_key"
+
+        internal fun encodeImportedModels(models: List<ImportedAiModel>): String {
+            return models
+                .distinctBy { it.id.trim() }
+                .filter { it.id.isNotBlank() }
+                .joinToString("\n") { model ->
+                    val cleanId = model.id.replace("\n", "").replace("\t", " ").trim()
+                    val cleanName = model.displayName.replace("\n", "").replace("\t", " ").trim()
+                    "$cleanId\t$cleanName"
+                }
+        }
+
+        internal fun decodeImportedModels(raw: String): List<ImportedAiModel> {
+            if (raw.isBlank()) return emptyList()
+            return raw.lineSequence()
+                .mapNotNull { line ->
+                    if (line.isBlank()) return@mapNotNull null
+                    val tabIdx = line.indexOf('\t')
+                    if (tabIdx < 0) {
+                        val id = line.trim()
+                        if (id.isEmpty()) null else ImportedAiModel(id = id)
+                    } else {
+                        val id = line.substring(0, tabIdx).trim()
+                        val name = line.substring(tabIdx + 1).trim()
+                        if (id.isEmpty()) null else ImportedAiModel(id = id, displayName = name)
+                    }
+                }
+                .distinctBy { it.id }
+                .toList()
+        }
     }
 }
 
@@ -186,15 +348,10 @@ class InMemoryAiConfigStorage(
     private var apiKey: String = initialApiKey.trim()
 
     override fun loadConfig(): AiConfig {
-        val effectivePreset = if (config.connectionMode == AiConnectionMode.FIREBASE_DEFAULT &&
-            !config.modelPreset.supportsFirebase
-        ) {
-            AiModelPreset.AUTO_HYDROGEN
-        } else {
-            config.modelPreset
-        }
         return config.copy(
-            modelPreset = effectivePreset,
+            baseUrl = AiConfig.normalizeBaseUrl(config.baseUrl)
+                .ifBlank { AiConfig.DEFAULT_GEMINI_BASE_URL },
+            selectedModelId = config.selectedModelId.trim(),
             hasCustomApiKey = apiKey.isNotEmpty(),
             maskedApiKey = AiConfig.maskApiKey(apiKey)
         )
@@ -202,29 +359,34 @@ class InMemoryAiConfigStorage(
 
     override fun loadCustomApiKey(): String = apiKey
 
-    override fun saveConnectionMode(mode: AiConnectionMode) {
-        config = config.copy(connectionMode = mode)
-    }
-
-    override fun saveModelSelection(preset: AiModelPreset, customModelId: String) {
+    override fun saveEndpointAndKey(baseUrl: String, apiFormat: AiApiFormat, apiKey: String?) {
+        val normalizedUrl = AiConfig.normalizeBaseUrl(baseUrl)
+            .ifBlank { AiConfig.DEFAULT_GEMINI_BASE_URL }
+        if (apiKey != null) {
+            this.apiKey = apiKey.trim()
+        }
         config = config.copy(
-            modelPreset = preset,
-            customModelId = customModelId.trim()
+            baseUrl = normalizedUrl,
+            apiFormat = apiFormat,
+            hasCustomApiKey = this.apiKey.isNotEmpty(),
+            maskedApiKey = AiConfig.maskApiKey(this.apiKey)
         )
     }
 
-    override fun saveCustomApiKey(apiKey: String) {
-        this.apiKey = apiKey.trim()
+    override fun saveSelectedModelId(modelId: String) {
+        config = config.copy(selectedModelId = modelId.trim())
+    }
+
+    override fun saveImportedModels(models: List<ImportedAiModel>) {
         config = config.copy(
-            hasCustomApiKey = this.apiKey.isNotEmpty(),
-            maskedApiKey = AiConfig.maskApiKey(this.apiKey)
+            importedModels = models.distinctBy { it.id.trim() }.filter { it.id.isNotBlank() }
         )
     }
 
     override fun clearCustomApiKey() {
         this.apiKey = ""
         config = config.copy(
-            connectionMode = AiConnectionMode.FIREBASE_DEFAULT,
+            importedModels = emptyList(),
             hasCustomApiKey = false,
             maskedApiKey = ""
         )

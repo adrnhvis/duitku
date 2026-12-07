@@ -1,11 +1,11 @@
 package com.example
 
+import com.example.ai.AiApiFormat
 import com.example.ai.AiConfig
-import com.example.ai.AiConnectionMode
 import com.example.ai.AiErrorFormatter
-import com.example.ai.AiModelPreset
 import com.example.ai.AiModelRunner
 import com.example.ai.GeminiRestClient
+import com.example.ai.ImportedAiModel
 import com.example.ai.InMemoryAiConfigStorage
 import com.example.ai.RestApiHttpException
 import com.example.ai.RestSchemaNode
@@ -17,75 +17,207 @@ import org.junit.Test
 class AiConfigAndDiagnosticsTest {
 
     @Test
-    fun inMemoryAiConfigStorage_masksAndClearsCustomApiKeySafely() {
+    fun inMemoryAiConfigStorage_requiresApiKeyAndModelAndClearsSafely() {
         val storage = InMemoryAiConfigStorage()
-        assertEquals(AiConnectionMode.FIREBASE_DEFAULT, storage.loadConfig().connectionMode)
-        assertFalse(storage.loadConfig().hasCustomApiKey)
+        val initial = storage.loadConfig()
+        assertEquals(AiConfig.DEFAULT_GEMINI_BASE_URL, initial.normalizedBaseUrl)
+        assertEquals(AiApiFormat.AUTO, initial.apiFormat)
+        assertFalse(initial.hasCustomApiKey)
+        assertFalse(initial.isConfigured)
 
-        storage.saveCustomApiKey("AIzaSyTestSecretKey123456")
-        storage.saveConnectionMode(AiConnectionMode.CUSTOM_API_KEY)
-        storage.saveModelSelection(AiModelPreset.CUSTOM_MODEL, "gemini-3.5-flash-lite")
+        storage.saveEndpointAndKey(
+            baseUrl = "https://api.openai.com/v1/chat/completions/",
+            apiFormat = AiApiFormat.AUTO,
+            apiKey = "sk-test-secret-987654321"
+        )
+        storage.saveImportedModels(
+            listOf(
+                ImportedAiModel(id = "gpt-4o-mini"),
+                ImportedAiModel(id = "gpt-4.1")
+            )
+        )
+        storage.saveSelectedModelId("gpt-4o-mini")
 
         val loaded = storage.loadConfig()
-        assertEquals(AiConnectionMode.CUSTOM_API_KEY, loaded.connectionMode)
+        assertEquals("https://api.openai.com/v1", loaded.normalizedBaseUrl)
+        assertEquals(AiApiFormat.OPENAI_COMPATIBLE, loaded.effectiveFormat())
         assertTrue(loaded.hasCustomApiKey)
-        assertEquals("AIza••••3456", loaded.maskedApiKey)
-        assertEquals("gemini-3.5-flash-lite", loaded.resolvedModelId())
+        assertTrue(loaded.isConfigured)
+        assertEquals("sk-t••••4321", loaded.maskedApiKey)
+        assertEquals("gpt-4o-mini", loaded.resolvedModelId())
+        assertEquals(2, loaded.importedModels.size)
 
         storage.clearCustomApiKey()
         val afterClear = storage.loadConfig()
-        assertEquals(AiConnectionMode.FIREBASE_DEFAULT, afterClear.connectionMode)
         assertFalse(afterClear.hasCustomApiKey)
+        assertFalse(afterClear.isConfigured)
         assertEquals("", afterClear.maskedApiKey)
-        // Custom model under Firebase default safely falls back to supported preset
-        assertEquals("gemini-4-hydrogen", afterClear.resolvedModelId())
+        assertTrue(afterClear.importedModels.isEmpty())
     }
 
     @Test
-    fun errorFormatter_masksApiKeySecretsAndExplainsAppCheck() {
-        val config = AiConfig(
-            connectionMode = AiConnectionMode.FIREBASE_DEFAULT,
-            modelPreset = AiModelPreset.AUTO_HYDROGEN
+    fun aiConfig_validatesBaseUrlAndDetectsFormatsCorrectly() {
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta",
+            AiConfig.validateBaseUrl("https://generativelanguage.googleapis.com/v1beta/models/").getOrThrow()
         )
-        val appCheckErr = IllegalStateException("App Check token rejected with HTTP 403 for AIzaSySensitiveKey9999")
-        val info = AiErrorFormatter.format(
-            error = appCheckErr,
-            activeConfig = config,
-            secretToMask = "AIzaSySensitiveKey9999"
+        assertEquals(
+            "https://openrouter.ai/api/v1",
+            AiConfig.validateBaseUrl("https://openrouter.ai/api/v1/chat/completions").getOrThrow()
         )
+        assertTrue(AiConfig.validateBaseUrl("").isFailure)
+        assertTrue(AiConfig.validateBaseUrl("ftp://example.com").isFailure)
+        assertTrue(AiConfig.validateBaseUrl("https://").isFailure)
 
-        assertTrue(info.userMessage.contains("App Check", ignoreCase = true))
-        assertTrue(info.technicalDetail.contains("403"))
-        assertFalse(info.technicalDetail.contains("AIzaSySensitiveKey9999"))
-        assertTrue(info.technicalDetail.contains("[KEY_DISEMBUNYIKAN]"))
+        assertEquals(
+            AiApiFormat.GEMINI,
+            AiConfig.resolveApiFormat("https://generativelanguage.googleapis.com/v1beta", AiApiFormat.AUTO)
+        )
+        assertEquals(
+            AiApiFormat.ANTHROPIC_CLAUDE,
+            AiConfig.resolveApiFormat("https://api.anthropic.com/v1", AiApiFormat.AUTO)
+        )
+        assertEquals(
+            AiApiFormat.OPENAI_COMPATIBLE,
+            AiConfig.resolveApiFormat("https://api.deepseek.com/v1", AiApiFormat.AUTO)
+        )
+        assertEquals(
+            AiApiFormat.GEMINI,
+            AiConfig.resolveApiFormat("https://my-proxy.example.com/v1", AiApiFormat.GEMINI)
+        )
     }
 
     @Test
-    fun errorFormatter_handlesRestInvalidKeyAndModelNotFound() {
+    fun geminiRestClient_buildsUrlsAndHeadersAcrossProviders() {
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100",
+            GeminiRestClient.buildModelsUrl("https://generativelanguage.googleapis.com/v1beta", AiApiFormat.GEMINI)
+        )
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+            GeminiRestClient.buildGenerateUrl(
+                "https://generativelanguage.googleapis.com/v1beta",
+                AiApiFormat.GEMINI,
+                "models/gemini-2.5-flash"
+            )
+        )
+        assertEquals(
+            mapOf("x-goog-api-key" to "AIza123"),
+            GeminiRestClient.buildAuthHeaders(AiApiFormat.GEMINI, "AIza123")
+        )
+
+        assertEquals(
+            "https://api.openai.com/v1/models",
+            GeminiRestClient.buildModelsUrl("https://api.openai.com", AiApiFormat.OPENAI_COMPATIBLE)
+        )
+        assertEquals(
+            "https://api.openai.com/v1/chat/completions",
+            GeminiRestClient.buildGenerateUrl("https://api.openai.com", AiApiFormat.OPENAI_COMPATIBLE, "gpt-4o-mini")
+        )
+        assertEquals(
+            mapOf("Authorization" to "Bearer sk-123"),
+            GeminiRestClient.buildAuthHeaders(AiApiFormat.OPENAI_COMPATIBLE, "sk-123")
+        )
+
+        assertEquals(
+            "https://api.anthropic.com/v1/models",
+            GeminiRestClient.buildModelsUrl("https://api.anthropic.com/v1", AiApiFormat.ANTHROPIC_CLAUDE)
+        )
+        assertEquals(
+            "https://api.anthropic.com/v1/messages",
+            GeminiRestClient.buildGenerateUrl("https://api.anthropic.com/v1", AiApiFormat.ANTHROPIC_CLAUDE, "claude-sonnet-4")
+        )
+        val claudeHeaders = GeminiRestClient.buildAuthHeaders(AiApiFormat.ANTHROPIC_CLAUDE, "sk-ant-123")
+        assertEquals("sk-ant-123", claudeHeaders["x-api-key"])
+        assertTrue(claudeHeaders.containsKey("anthropic-version"))
+    }
+
+    @Test
+    fun geminiRestClient_parsesModelsFromGeminiOpenAiAndClaudeResponses() {
+        val geminiJson = """
+            {
+              "models": [
+                {
+                  "name": "models/gemini-2.5-flash",
+                  "displayName": "Gemini 2.5 Flash",
+                  "supportedGenerationMethods": ["generateContent", "countTokens"]
+                },
+                {
+                  "name": "models/text-embedding-004",
+                  "displayName": "Text Embedding",
+                  "supportedGenerationMethods": ["embedContent"]
+                }
+              ]
+            }
+        """.trimIndent()
+        val geminiModels = GeminiRestClient.parseModelsResponse(geminiJson, AiApiFormat.GEMINI)
+        assertEquals(1, geminiModels.size)
+        assertEquals("gemini-2.5-flash", geminiModels.first().id)
+        assertEquals("Gemini 2.5 Flash", geminiModels.first().displayName)
+
+        val openAiJson = """
+            {
+              "object": "list",
+              "data": [
+                { "id": "gpt-4o-mini", "object": "model" },
+                { "id": "gpt-4.1", "object": "model" }
+              ]
+            }
+        """.trimIndent()
+        val openAiModels = GeminiRestClient.parseModelsResponse(openAiJson, AiApiFormat.OPENAI_COMPATIBLE)
+        assertEquals(listOf("gpt-4.1", "gpt-4o-mini"), openAiModels.map { it.id })
+
+        val claudeJson = """
+            {
+              "data": [
+                { "id": "claude-sonnet-4-20250514", "display_name": "Claude Sonnet 4" }
+              ]
+            }
+        """.trimIndent()
+        val claudeModels = GeminiRestClient.parseModelsResponse(claudeJson, AiApiFormat.ANTHROPIC_CLAUDE)
+        assertEquals("claude-sonnet-4-20250514", claudeModels.first().id)
+        assertEquals("Claude Sonnet 4", claudeModels.first().displayName)
+
+        assertEquals(
+            "gemini-2.5-flash",
+            AiConfig.pickPreferredModelId(
+                listOf(
+                    ImportedAiModel("gemini-2.5-flash-tts"),
+                    ImportedAiModel("gemini-2.5-flash"),
+                    ImportedAiModel("gemini-2.5-pro")
+                )
+            )
+        )
+    }
+
+    @Test
+    fun errorFormatter_masksMultiProviderSecretsAndFormatsHttpGuidance() {
         val customConfig = AiConfig(
-            connectionMode = AiConnectionMode.CUSTOM_API_KEY,
-            modelPreset = AiModelPreset.CUSTOM_MODEL,
-            customModelId = "gemini-unknown-99",
+            baseUrl = "https://openrouter.ai/api/v1",
+            apiFormat = AiApiFormat.OPENAI_COMPATIBLE,
+            selectedModelId = "openai/gpt-unknown",
             hasCustomApiKey = true
         )
 
         val invalidKeyErr = RestApiHttpException(
             httpCode = 401,
             apiStatus = "UNAUTHENTICATED",
-            message = "API key not valid for AIzaSyBadKey12345"
+            message = "Incorrect API key provided: Bearer sk-or-v1-secret123456"
         )
-        val keyInfo = AiErrorFormatter.format(invalidKeyErr, customConfig, "AIzaSyBadKey12345")
-        assertTrue(keyInfo.userMessage.contains("API Key Gemini", ignoreCase = true))
+        val keyInfo = AiErrorFormatter.format(invalidKeyErr, customConfig, "sk-or-v1-secret123456")
+        assertTrue(keyInfo.userMessage.contains("401"))
         assertTrue(keyInfo.technicalDetail.contains("HTTP 401"))
-        assertFalse(keyInfo.technicalDetail.contains("AIzaSyBadKey12345"))
+        assertFalse(keyInfo.technicalDetail.contains("sk-or-v1-secret123456"))
+        assertTrue(keyInfo.technicalDetail.contains("[KEY_DISEMBUNYIKAN]"))
 
         val notFoundErr = RestApiHttpException(
             httpCode = 404,
             apiStatus = "NOT_FOUND",
-            message = "models/gemini-unknown-99 is not found"
+            message = "Model openai/gpt-unknown not found"
         )
         val modelInfo = AiErrorFormatter.format(notFoundErr, customConfig, null)
-        assertTrue(modelInfo.userMessage.contains("gemini-unknown-99"))
+        assertTrue(modelInfo.userMessage.contains("openai/gpt-unknown"))
+        assertTrue(modelInfo.userMessage.contains("Import Model"))
         assertTrue(modelInfo.technicalDetail.contains("HTTP 404"))
     }
 
@@ -102,7 +234,7 @@ class AiConfigAndDiagnosticsTest {
     }
 
     @Test
-    fun geminiRestClient_buildsSchemaPayloadAndExtractsCandidateText() {
+    fun geminiRestClient_buildsPayloadsAndExtractsResponsesForAllFormats() {
         val schema = RestSchemaNode.Obj(
             properties = mapOf(
                 "summaryNote" to RestSchemaNode.Str(description = "Ringkasan"),
@@ -118,18 +250,39 @@ class AiConfigAndDiagnosticsTest {
             required = listOf("items")
         )
 
-        val payload = GeminiRestClient.buildRequestPayload(
+        val geminiPayload = GeminiRestClient.buildRequestPayload(
             prompt = "Beli kopi 15rb",
             schema = schema,
             maxOutputTokens = 4096,
             imageBase64Jpeg = "QUJD"
         )
-        assertTrue(payload.contains("\"responseMimeType\":\"application/json\""))
-        assertTrue(payload.contains("\"maxOutputTokens\":4096"))
-        assertTrue(payload.contains("\"inlineData\":{\"mimeType\":\"image/jpeg\",\"data\":\"QUJD\"}"))
-        assertTrue(payload.contains("\"type\":\"INTEGER\""))
+        assertTrue(geminiPayload.contains("\"responseMimeType\":\"application/json\""))
+        assertTrue(geminiPayload.contains("\"maxOutputTokens\":4096"))
+        assertTrue(geminiPayload.contains("\"inlineData\":{\"mimeType\":\"image/jpeg\",\"data\":\"QUJD\"}"))
+        assertTrue(geminiPayload.contains("\"type\":\"INTEGER\""))
 
-        val fakeResponse = """
+        val openAiPayload = GeminiRestClient.buildOpenAiChatPayload(
+            modelId = "gpt-4o-mini",
+            prompt = "Beli kopi 15rb",
+            schema = schema,
+            maxOutputTokens = 2048,
+            imageBase64Jpeg = "QUJD"
+        )
+        assertTrue(openAiPayload.contains("\"model\":\"gpt-4o-mini\""))
+        assertTrue(openAiPayload.contains("\"response_format\":{\"type\":\"json_object\"}"))
+        assertTrue(openAiPayload.contains("data:image/jpeg;base64,QUJD"))
+
+        val claudePayload = GeminiRestClient.buildAnthropicMessagesPayload(
+            modelId = "claude-sonnet-4-20250514",
+            prompt = "Beli kopi 15rb",
+            schema = schema,
+            maxOutputTokens = 2048,
+            imageBase64Jpeg = "QUJD"
+        )
+        assertTrue(claudePayload.contains("\"model\":\"claude-sonnet-4-20250514\""))
+        assertTrue(claudePayload.contains("\"type\":\"base64\""))
+
+        val fakeGeminiResponse = """
             {
               "candidates": [
                 {
@@ -143,8 +296,41 @@ class AiConfigAndDiagnosticsTest {
               ]
             }
         """.trimIndent()
-        val extracted = GeminiRestClient.extractTextFromResponse(fakeResponse)
-        assertEquals("{\"summaryNote\":\"Oke\",\"items\":[]}", extracted)
+        assertEquals(
+            "{\"summaryNote\":\"Oke\",\"items\":[]}",
+            GeminiRestClient.extractTextFromResponse(fakeGeminiResponse, AiApiFormat.GEMINI)
+        )
+
+        val fakeOpenAiResponse = """
+            {
+              "choices": [
+                {
+                  "message": {
+                    "role": "assistant",
+                    "content": "{\"summaryNote\":\"OpenAI\",\"items\":[]}"
+                  },
+                  "finish_reason": "stop"
+                }
+              ]
+            }
+        """.trimIndent()
+        assertEquals(
+            "{\"summaryNote\":\"OpenAI\",\"items\":[]}",
+            GeminiRestClient.extractTextFromResponse(fakeOpenAiResponse, AiApiFormat.OPENAI_COMPATIBLE)
+        )
+
+        val fakeClaudeResponse = """
+            {
+              "content": [
+                { "type": "text", "text": "{\"summaryNote\":\"Claude\",\"items\":[]}" }
+              ],
+              "stop_reason": "end_turn"
+            }
+        """.trimIndent()
+        assertEquals(
+            "{\"summaryNote\":\"Claude\",\"items\":[]}",
+            GeminiRestClient.extractTextFromResponse(fakeClaudeResponse, AiApiFormat.ANTHROPIC_CLAUDE)
+        )
 
         val errBody = """{"error":{"code":400,"message":"Bad model","status":"INVALID_ARGUMENT"}}"""
         val (status, msg) = GeminiRestClient.parseErrorPayload(errBody)

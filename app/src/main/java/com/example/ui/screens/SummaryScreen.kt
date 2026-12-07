@@ -501,6 +501,7 @@ fun SummaryScreen(
                 adviceState = uiState.aiAdviceState,
                 expenseCount = totalTrackedExpensesCount,
                 onRequestAdvice = onRequestAiAdvice,
+                isAiConfigured = uiState.aiConfig.isConfigured,
                 activeAiSummary = uiState.aiConfig.summaryBadgeLabel(),
                 onOpenAiSettings = onOpenAiSettings
             )

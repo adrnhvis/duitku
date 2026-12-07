@@ -7,6 +7,7 @@ import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
 import android.os.CancellationSignal
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
@@ -79,51 +80,51 @@ class AndroidAppLockStorage(context: Context) : AppLockStorage {
 
     override fun isEnabled(): Boolean = prefs.getBoolean(KEY_ENABLED, false)
     override fun setEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
+        prefs.edit { putBoolean(KEY_ENABLED, enabled) }
     }
 
     override fun getPinHash(): String? = prefs.getString(KEY_PIN_HASH, null)
     override fun getPinSalt(): String? = prefs.getString(KEY_PIN_SALT, null)
 
     override fun setPinCredentials(hash: String, salt: String) {
-        prefs.edit()
-            .putString(KEY_PIN_HASH, hash)
-            .putString(KEY_PIN_SALT, salt)
-            .apply()
+        prefs.edit {
+            putString(KEY_PIN_HASH, hash)
+            putString(KEY_PIN_SALT, salt)
+        }
     }
 
     override fun clearPinCredentials() {
-        prefs.edit()
-            .remove(KEY_PIN_HASH)
-            .remove(KEY_PIN_SALT)
-            .remove(KEY_BIOMETRIC_CREDENTIAL_ID)
-            .remove(KEY_FAILED_ATTEMPTS)
-            .remove(KEY_LOCKOUT_UNTIL)
-            .putBoolean(KEY_ENABLED, false)
-            .apply()
+        prefs.edit {
+            remove(KEY_PIN_HASH)
+            remove(KEY_PIN_SALT)
+            remove(KEY_BIOMETRIC_CREDENTIAL_ID)
+            remove(KEY_FAILED_ATTEMPTS)
+            remove(KEY_LOCKOUT_UNTIL)
+            putBoolean(KEY_ENABLED, false)
+        }
     }
 
     override fun getBiometricCredentialId(): String? = prefs.getString(KEY_BIOMETRIC_CREDENTIAL_ID, null)
     override fun setBiometricCredentialId(credentialId: String?) {
-        prefs.edit().apply {
+        prefs.edit {
             if (credentialId == null) remove(KEY_BIOMETRIC_CREDENTIAL_ID)
             else putString(KEY_BIOMETRIC_CREDENTIAL_ID, credentialId)
-        }.apply()
+        }
     }
 
     override fun getAutoLockMinutes(): Int = prefs.getInt(KEY_AUTO_LOCK_MINUTES, AutoLockTimeout.ALWAYS.minutes)
     override fun setAutoLockMinutes(minutes: Int) {
-        prefs.edit().putInt(KEY_AUTO_LOCK_MINUTES, minutes).apply()
+        prefs.edit { putInt(KEY_AUTO_LOCK_MINUTES, minutes) }
     }
 
     override fun getFailedAttempts(): Int = prefs.getInt(KEY_FAILED_ATTEMPTS, 0)
     override fun setFailedAttempts(count: Int) {
-        prefs.edit().putInt(KEY_FAILED_ATTEMPTS, count).apply()
+        prefs.edit { putInt(KEY_FAILED_ATTEMPTS, count) }
     }
 
     override fun getLockoutUntilMillis(): Long = prefs.getLong(KEY_LOCKOUT_UNTIL, 0L)
     override fun setLockoutUntilMillis(untilMillis: Long) {
-        prefs.edit().putLong(KEY_LOCKOUT_UNTIL, untilMillis).apply()
+        prefs.edit { putLong(KEY_LOCKOUT_UNTIL, untilMillis) }
     }
 
     companion object {
