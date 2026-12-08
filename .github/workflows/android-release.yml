@@ -1,50 +1,26 @@
-name: Build Duitku Release ZIP
+name: Build and Publish Duitku v2.0.0
 
 on:
   workflow_dispatch:
-    inputs:
-      version_name:
-        description: "Versi aplikasi (contoh: 1.0.1)"
-        required: true
-        default: "1.0.1"
-        type: string
-      version_code:
-        description: "Android versionCode (harus lebih besar dari versi sebelumnya)"
-        required: true
-        default: "2"
-        type: string
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
-  group: duitku-release-build
+  group: duitku-v2-release
   cancel-in-progress: false
 
 jobs:
   release:
-    name: Build signed APK and package ZIP
+    name: Test, build, package, and publish v2.0.0
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Validate version input
-        env:
-          VERSION_NAME: ${{ inputs.version_name }}
-          VERSION_CODE: ${{ inputs.version_code }}
-        run: |
-          set -euo pipefail
-          if ! [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "version_name must use semantic version format, for example 1.0.1"
-            exit 1
-          fi
-          if ! [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
-            echo "version_code must be a positive integer"
-            exit 1
-          fi
+        with:
+          fetch-depth: 0
 
       - name: Setup JDK 17
         uses: actions/setup-java@v4
@@ -54,6 +30,14 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
+
+      - name: Validate release tag
+        run: |
+          set -euo pipefail
+          if git rev-parse "refs/tags/v2.0.0" >/dev/null 2>&1; then
+            echo "Tag v2.0.0 already exists. Refusing to overwrite an existing release."
+            exit 1
+          fi
 
       - name: Restore and validate release keystore
         env:
@@ -76,13 +60,18 @@ jobs:
 
           echo "Release keystore validated. Alias: upload"
 
+      - name: Run unit tests
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --stacktrace
+
       - name: Build signed Release APK
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          APP_VERSION_NAME: ${{ inputs.version_name }}
-          APP_VERSION_CODE: ${{ inputs.version_code }}
+          APP_VERSION_NAME: "2.0.0"
+          APP_VERSION_CODE: "3"
         run: |
           set -euo pipefail
           if [ -z "$KEY_PASSWORD" ]; then
@@ -90,12 +79,9 @@ jobs:
             exit 1
           fi
 
-          chmod +x gradlew
           ./gradlew :app:assembleRelease --stacktrace
 
       - name: Package release ZIP
-        env:
-          VERSION_NAME: ${{ inputs.version_name }}
         run: |
           set -euo pipefail
           mkdir -p dist
@@ -106,8 +92,8 @@ jobs:
             exit 1
           fi
 
-          APK_NAME="Atur-Duit-Harian-v${VERSION_NAME}.apk"
-          ZIP_NAME="Atur-Duit-Harian-v${VERSION_NAME}.zip"
+          APK_NAME="Atur-Duit-Harian-v2.0.0.apk"
+          ZIP_NAME="Atur-Duit-Harian-v2.0.0.zip"
 
           cp "$APK_PATH" "dist/$APK_NAME"
           (
@@ -119,10 +105,50 @@ jobs:
           echo "Release package created:"
           ls -lh "dist/$ZIP_NAME"
 
-      - name: Upload final ZIP artifact
+      - name: Publish GitHub Release v2.0.0
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.0.0
+          target_commitish: ${{ github.sha }}
+          name: Atur Duit Harian v2.0.0
+          body: |
+            ## Atur Duit Harian v2.0.0
+
+            Pembaruan v2.0 selesai dibuat dengan pendekatan 100% offline menggunakan penyimpanan lokal Room.
+
+            ### Fitur Baru dan Peningkatan
+
+            - **Pemindahan Saldo Antarpos**: Pindahkan saldo antara Pos, Dana Penyangga, dan Jajan. Dilengkapi riwayat transaksi, pembatalan atomik, dan pencadangan JSON.
+            - **Kalender Arus Kas**: Pantau kalender arus kas bulanan beserta progres target harian dari Beranda maupun Laporan.
+            - **Rekap Bersih per Orang**: Lihat rekap bersih berdasarkan masing-masing orang.
+            - **Pengingat Tagihan WhatsApp**: Kirim pengingat tagihan melalui WhatsApp.
+            - **Widget Layar Utama Android**: Pantau saldo dan catat transaksi secara cepat melalui tombol + Masuk dan + Keluar.
+
+            ### Teknis
+
+            - Penyimpanan data lokal menggunakan Room.
+            - Fitur inti dirancang untuk berjalan secara offline.
+            - Panduan penggunaan dan unit test logika diperbarui.
+            - Build dan unit test dijalankan kembali dalam proses rilis ini.
+
+            ### Cara Instalasi
+
+            1. Unduh Atur-Duit-Harian-v2.0.0.zip pada bagian Assets.
+            2. Ekstrak file ZIP.
+            3. Instal file APK di perangkat Android.
+            4. Jika diminta, izinkan pemasangan aplikasi dari sumber yang tidak dikenal.
+
+            **Catatan:** Cadangkan data aplikasi sebelum memperbarui versi, terutama jika kamu menyimpan data penting secara lokal.
+          files: dist/Atur-Duit-Harian-v2.0.0.zip
+          fail_on_unmatched_files: true
+          draft: false
+          prerelease: false
+          make_latest: true
+
+      - name: Upload ZIP as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Atur-Duit-Harian-v${{ inputs.version_name }}-Release-ZIP
-          path: dist/Atur-Duit-Harian-v${{ inputs.version_name }}.zip
+          name: Atur-Duit-Harian-v2.0.0-Release-ZIP
+          path: dist/Atur-Duit-Harian-v2.0.0.zip
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
