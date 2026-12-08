@@ -1377,7 +1377,8 @@ object AllocationEngine {
         expenseCategories: List<com.example.domain.model.ExpenseCategory> = emptyList(),
         dailyNotes: List<com.example.domain.model.DailyNote> = emptyList(),
         recurringTemplates: List<com.example.domain.model.RecurringTemplate> = emptyList(),
-        dailyCashCloses: List<com.example.domain.model.DailyCashCloseRecord> = emptyList()
+        dailyCashCloses: List<com.example.domain.model.DailyCashCloseRecord> = emptyList(),
+        balanceTransfers: List<com.example.domain.model.BalanceTransferRecord> = emptyList()
     ): String {
         val root = JSONObject(snapshotToBackupJson(snapshot))
         val remArr = JSONArray()
@@ -1446,6 +1447,24 @@ object AllocationEngine {
             closesArr.put(obj)
         }
         root.put("dailyCashCloses", closesArr)
+
+        val transfersArr = JSONArray()
+        balanceTransfers.forEach { tr ->
+            val obj = JSONObject().apply {
+                put("id", tr.id)
+                put("dateIso", tr.dateIso)
+                put("fromId", tr.fromId)
+                put("fromName", tr.fromName)
+                put("toId", tr.toId)
+                put("toName", tr.toName)
+                put("amount", tr.amount)
+                put("shortfallCovered", tr.shortfallCovered)
+                put("note", tr.note)
+                put("createdAtMillis", tr.createdAtMillis)
+            }
+            transfersArr.put(obj)
+        }
+        root.put("balanceTransfers", transfersArr)
 
         return root.toString(2)
     }
@@ -1573,6 +1592,33 @@ object AllocationEngine {
             }
         }
 
+        val transfersArr = root.optJSONArray("balanceTransfers")
+        val balanceTransfers = mutableListOf<com.example.domain.model.BalanceTransferRecord>()
+        if (transfersArr != null) {
+            val now = System.currentTimeMillis()
+            for (i in 0 until transfersArr.length()) {
+                val trObj = transfersArr.optJSONObject(i) ?: continue
+                val amount = trObj.optLong("amount", 0L)
+                val fromId = trObj.optString("fromId", "").trim()
+                val toId = trObj.optString("toId", "").trim()
+                if (amount <= 0L || fromId.isEmpty() || toId.isEmpty() || fromId == toId) continue
+                balanceTransfers.add(
+                    com.example.domain.model.BalanceTransferRecord(
+                        id = trObj.optString("id", "trf-$i").ifBlank { "trf-$i" },
+                        dateIso = sanitizeIsoDateOrFallback(trObj.optString("dateIso", "")),
+                        fromId = fromId,
+                        fromName = trObj.optString("fromName", "Pos Asal").ifBlank { "Pos Asal" },
+                        toId = toId,
+                        toName = trObj.optString("toName", "Pos Tujuan").ifBlank { "Pos Tujuan" },
+                        amount = amount,
+                        shortfallCovered = max(0L, trObj.optLong("shortfallCovered", 0L)),
+                        note = trObj.optString("note", "").trim(),
+                        createdAtMillis = trObj.optLong("createdAtMillis", now - i).coerceAtLeast(0L)
+                    )
+                )
+            }
+        }
+
         return com.example.domain.model.FullBackupData(
             snapshot = snapshot,
             reminders = reminders,
@@ -1581,7 +1627,8 @@ object AllocationEngine {
             expenseCategories = categories,
             dailyNotes = dailyNotes,
             recurringTemplates = recurringTemplates,
-            dailyCashCloses = dailyCashCloses
+            dailyCashCloses = dailyCashCloses,
+            balanceTransfers = balanceTransfers
         )
     }
 

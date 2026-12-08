@@ -78,6 +78,7 @@ import com.example.domain.model.ReportPeriodMode
 import com.example.ui.components.AiFinancialAdviceCard
 import com.example.ui.components.AnimatedMoneyStatTile
 import com.example.ui.components.BusinessProfitAndCashflowCard
+import com.example.ui.components.CashflowCalendarCard
 import com.example.ui.components.CompactExportActionRow
 import com.example.ui.components.ExpenseBarChartCard
 import com.example.ui.components.LegendDot
@@ -114,6 +115,10 @@ fun SummaryScreen(
     onRequestAiAdvice: () -> Unit = {},
     onOpenAiSettings: () -> Unit = {},
     onOpenDailyCashClose: () -> Unit = {},
+    onShiftCalendarMonth: (Int) -> Unit = {},
+    onSelectCalendarDate: (String) -> Unit = {},
+    onOpenHomeForDate: (String) -> Unit = {},
+    onOpenExpensesForDate: (String) -> Unit = {},
     dateRangePicker: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -331,6 +336,21 @@ fun SummaryScreen(
                     )
                 }
             }
+        }
+
+        // 2b. Kalender Arus Kas Harian & Progres Target Bulanan
+        item(key = "summary_cashflow_calendar_card") {
+            CashflowCalendarCard(
+                monthIso = uiState.selectedCalendarMonthIso,
+                selectedDateIso = uiState.selectedCalendarDateIso,
+                snapshot = uiState.snapshot,
+                dailyExpenses = uiState.dailyExpenses,
+                dailyCashCloses = uiState.dailyCashCloses,
+                onShiftMonth = onShiftCalendarMonth,
+                onSelectDate = onSelectCalendarDate,
+                onOpenHomeForDate = onOpenHomeForDate,
+                onOpenExpensesForDate = onOpenExpensesForDate
+            )
         }
 
         // 2. Grafik Batang Ringkasan Pengeluaran (Harian / Mingguan)

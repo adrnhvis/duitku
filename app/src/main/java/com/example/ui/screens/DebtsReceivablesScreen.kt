@@ -1,10 +1,13 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,13 +17,17 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
@@ -29,13 +36,16 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,21 +57,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.AllocationEngine
 import com.example.domain.ReminderEngine
 import com.example.domain.model.DebtGroup
 import com.example.domain.model.DebtInitialCashOption
 import com.example.domain.model.DebtPaymentCashOption
+import com.example.domain.model.PersonNetDebtSummary
 import com.example.domain.model.ReminderItem
 import com.example.domain.model.ReminderOffset
 import com.example.domain.model.ReminderPriority
 import com.example.domain.model.ReminderRecurrence
+import com.example.domain.model.ReminderStatus
 import com.example.domain.model.ReminderType
 import com.example.ui.components.AnimatedMoneyStatTile
 import com.example.ui.components.AnimatedMoneyText
+import com.example.ui.components.DebtWhatsAppShareDialog
 import com.example.ui.components.SectionCard
 import com.example.ui.components.appScreenContentPadding
 import com.example.ui.theme.LocalSemanticColors
@@ -69,13 +84,19 @@ import com.example.ui.viewmodel.AturDuitUiState
 
 private val debtTypes = listOf(ReminderType.HUTANG_SAYA, ReminderType.PIUTANG)
 
+private data class WhatsAppShareTarget(
+    val personName: String,
+    val message: String
+)
+
 /**
  * Halaman Hutang & Piutang (dibuka dari Sidebar):
  * - Dua kartu ringkas beranimasi: Total Hutang Saya dan Total Piutang.
+ * - Rekap Bersih per Orang (selisih hutang vs piutang) + tombol kirim pengingat WhatsApp.
  * - Kontrol segmen [Hutang Saya | Piutang].
  * - Pencarian nama orang/judul/catatan + filter chip per orang beserta ringkasan per orang.
  * - Daftar dikelompokkan: Terlambat, Mendatang, Lunas.
- * - Setiap item menampilkan nama orang, progress cicilan, sisa, jatuh tempo, dan tombol "Catat Pembayaran".
+ * - Setiap item menampilkan nama orang, progress cicilan, sisa, jatuh tempo, tombol "Catat Pembayaran", dan "WA".
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,6 +128,7 @@ fun DebtsReceivablesScreen(
         cashOption: DebtPaymentCashOption,
         paymentNote: String
     ) -> Unit,
+    onNotifyMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val sem = LocalSemanticColors.current
@@ -121,9 +143,15 @@ fun DebtsReceivablesScreen(
     var editingReminder by remember { mutableStateOf<ReminderItem?>(null) }
     var deletingReminder by remember { mutableStateOf<ReminderItem?>(null) }
     var paymentTarget by remember { mutableStateOf<ReminderItem?>(null) }
+    var waShareTarget by remember { mutableStateOf<WhatsAppShareTarget?>(null) }
+    var netSummaryExpanded by remember { mutableStateOf(false) }
 
     val totalHutang = remember(reminders) { ReminderEngine.totalHutangSaya(reminders) }
     val totalPiutang = remember(reminders) { ReminderEngine.totalPiutang(reminders) }
+
+    val netPersonSummaries = remember(reminders) {
+        ReminderEngine.extractNetPersonSummaries(reminders)
+    }
 
     val personSummaries = remember(reminders, activeType) {
         ReminderEngine.extractPersonSummaries(reminders = reminders, type = activeType)
@@ -147,6 +175,15 @@ fun DebtsReceivablesScreen(
             nowMillis = uiState.reminderCheckNowMillis,
             searchQuery = uiState.debtSearchQuery,
             selectedPersonName = uiState.debtSelectedPerson
+        )
+    }
+
+    waShareTarget?.let { target ->
+        DebtWhatsAppShareDialog(
+            personName = target.personName,
+            initialMessage = target.message,
+            onDismiss = { waShareTarget = null },
+            onNotifyMessage = onNotifyMessage
         )
     }
 
@@ -264,6 +301,34 @@ fun DebtsReceivablesScreen(
                 }
             }
 
+            // 1b. Rekap Bersih per Orang + Kirim Tagihan WhatsApp
+            if (netPersonSummaries.isNotEmpty()) {
+                item(key = "debts_net_person_summary") {
+                    NetPersonSummaryCard(
+                        summaries = netPersonSummaries,
+                        expanded = netSummaryExpanded,
+                        onToggleExpanded = { netSummaryExpanded = !netSummaryExpanded },
+                        onSelectPerson = { summary ->
+                            val targetType = if (summary.netReceivableAmount >= 0L && summary.totalReceivableRemaining > 0L) {
+                                ReminderType.PIUTANG
+                            } else if (summary.totalDebtRemaining > 0L) {
+                                ReminderType.HUTANG_SAYA
+                            } else {
+                                activeType
+                            }
+                            onSelectDebtType(targetType)
+                            onSelectPersonFilter(summary.personName)
+                        },
+                        onShareWhatsApp = { summary ->
+                            waShareTarget = WhatsAppShareTarget(
+                                personName = summary.personName,
+                                message = ReminderEngine.buildPersonNetWhatsAppMessage(summary)
+                            )
+                        }
+                    )
+                }
+            }
+
             // 2. Segmented control [Hutang Saya | Piutang]
             item(key = "debts_segmented_control") {
                 SingleChoiceSegmentedButtonRow(
@@ -328,7 +393,7 @@ fun DebtsReceivablesScreen(
                 )
             }
 
-            // 4. Filter chip per orang & ringkasan singkat
+            // 4. Filter chip per orang & ringkasan singkat + tombol WA
             if (personSummaries.isNotEmpty()) {
                 item(key = "debts_person_chips") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -376,6 +441,9 @@ fun DebtsReceivablesScreen(
 
                         AnimatedVisibility(visible = selectedPersonSummary != null) {
                             selectedPersonSummary?.let { person ->
+                                val matchedNet = netPersonSummaries.find {
+                                    it.personName.equals(person.personName, ignoreCase = true)
+                                }
                                 SectionCard(modifier = Modifier.testTag("debt_selected_person_summary")) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -408,16 +476,41 @@ fun DebtsReceivablesScreen(
                                             )
                                         }
                                     }
-                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Spacer(modifier = Modifier.height(8.dp))
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.End
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         TextButton(
                                             onClick = { onSelectPersonFilter(null) },
                                             modifier = Modifier.heightIn(min = 48.dp)
                                         ) {
-                                            Text("Reset filter orang")
+                                            Text("Reset filter")
+                                        }
+                                        if (matchedNet != null && (matchedNet.totalReceivableRemaining > 0L || matchedNet.totalDebtRemaining > 0L)) {
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            OutlinedButton(
+                                                onClick = {
+                                                    waShareTarget = WhatsAppShareTarget(
+                                                        personName = matchedNet.personName,
+                                                        message = ReminderEngine.buildPersonNetWhatsAppMessage(matchedNet)
+                                                    )
+                                                },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("debt_person_wa_button"),
+                                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                                shape = MaterialTheme.shapes.small
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Tagih / WA")
+                                            }
                                         }
                                     }
                                 }
@@ -483,6 +576,7 @@ fun DebtsReceivablesScreen(
                             items = list,
                             key = { it.id }
                         ) { item ->
+                            val canShareWa = item.status == ReminderStatus.BELUM && item.sisa > 0L
                             ReminderItemCard(
                                 item = item,
                                 isOverdue = isOverdue,
@@ -490,7 +584,17 @@ fun DebtsReceivablesScreen(
                                 onToggleStatus = { onToggleStatus(item.id) },
                                 onEdit = { editingReminder = item },
                                 onDelete = { deletingReminder = item },
-                                onRecordPayment = { paymentTarget = item }
+                                onRecordPayment = { paymentTarget = item },
+                                onShareWhatsApp = if (canShareWa) {
+                                    {
+                                        waShareTarget = WhatsAppShareTarget(
+                                            personName = item.namaOrang.ifBlank { item.judul },
+                                            message = ReminderEngine.buildWhatsAppDebtMessage(item)
+                                        )
+                                    }
+                                } else {
+                                    null
+                                }
                             )
                         }
                     }
@@ -528,5 +632,128 @@ fun DebtsReceivablesScreen(
                 .padding(end = 16.dp, bottom = 16.dp)
                 .testTag("add_debt_fab")
         )
+    }
+}
+
+@Composable
+private fun NetPersonSummaryCard(
+    summaries: List<PersonNetDebtSummary>,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onSelectPerson: (PersonNetDebtSummary) -> Unit,
+    onShareWhatsApp: (PersonNetDebtSummary) -> Unit
+) {
+    val sem = LocalSemanticColors.current
+    SectionCard(modifier = Modifier.testTag("debt_net_person_summary_card")) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(role = Role.Button, onClick = onToggleExpanded)
+                .testTag("toggle_net_person_summary_button"),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Rekap Bersih per Orang",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    text = "${summaries.size} orang • Gabungan hutang & piutang aktif",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = sem.mutedText
+                )
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) "Tutup rekap bersih per orang" else "Buka rekap bersih per orang",
+                tint = sem.mutedText
+            )
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                summaries.forEachIndexed { idx, summary ->
+                    val net = summary.netReceivableAmount
+                    val statusText = when {
+                        net > 0L -> "Piutang Bersih ${AllocationEngine.formatRupiah(net)}"
+                        net < 0L -> "Hutang Bersih ${AllocationEngine.formatRupiah(-net)}"
+                        else -> "Imbang (Rp 0)"
+                    }
+                    val statusColor = when {
+                        net > 0L -> sem.success
+                        net < 0L -> sem.danger
+                        else -> sem.mutedText
+                    }
+
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, sem.cardBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(role = Role.Button) { onSelectPerson(summary) }
+                            .testTag("net_person_row_${summary.personName}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = summary.personName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = statusText,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = statusColor,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (summary.totalDebtRemaining > 0L && summary.totalReceivableRemaining > 0L) {
+                                    Text(
+                                        text = "Piutang ${AllocationEngine.formatRupiah(summary.totalReceivableRemaining)} • Hutang ${AllocationEngine.formatRupiah(summary.totalDebtRemaining)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = sem.mutedText
+                                    )
+                                }
+                            }
+                            if (summary.totalReceivableRemaining > 0L || summary.totalDebtRemaining > 0L) {
+                                OutlinedButton(
+                                    onClick = { onShareWhatsApp(summary) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("net_person_wa_${summary.personName}"),
+                                    contentPadding = PaddingValues(horizontal = 10.dp),
+                                    shape = MaterialTheme.shapes.small
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                                        contentDescription = "Kirim ringkasan ke ${summary.personName} via WhatsApp",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("WA", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+                    }
+
+                    if (idx < summaries.lastIndex) {
+                        HorizontalDivider(color = sem.cardBorder.copy(alpha = 0.5f))
+                    }
+                }
+            }
+        }
     }
 }

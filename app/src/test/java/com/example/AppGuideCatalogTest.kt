@@ -66,12 +66,15 @@ class AppGuideCatalogTest {
 
         assertTrue(topicIds.contains("home_allocation"))
         assertTrue(topicIds.contains("positions_budget"))
+        assertTrue(topicIds.contains("balance_transfer"))
         assertTrue(topicIds.contains("daily_expense_funding"))
         assertTrue(topicIds.contains("template_cash_close"))
         assertTrue(topicIds.contains("debts_receivables"))
         assertTrue(topicIds.contains("ai_api_setup"))
         assertTrue(topicIds.contains("ai_quick_and_advice"))
         assertTrue(topicIds.contains("reports_backup"))
+        assertTrue(topicIds.contains("cashflow_calendar"))
+        assertTrue(topicIds.contains("home_widget"))
         assertTrue(topicIds.contains("security_and_update"))
     }
 

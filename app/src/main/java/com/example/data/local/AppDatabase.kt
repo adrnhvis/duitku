@@ -18,9 +18,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DailyExpenseEntity::class,
         DailyNoteEntity::class,
         RecurringTemplateEntity::class,
-        DailyCashCloseEntity::class
+        DailyCashCloseEntity::class,
+        BalanceTransferEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -178,6 +179,27 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS balance_transfers (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        dateIso TEXT NOT NULL,
+                        fromId TEXT NOT NULL,
+                        fromName TEXT NOT NULL,
+                        toId TEXT NOT NULL,
+                        toName TEXT NOT NULL,
+                        amount INTEGER NOT NULL,
+                        shortfallCovered INTEGER NOT NULL DEFAULT 0,
+                        note TEXT NOT NULL,
+                        createdAtMillis INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -192,7 +214,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
-                        MIGRATION_7_8
+                        MIGRATION_7_8,
+                        MIGRATION_8_9
                     )
                     .build()
                     .also { INSTANCE = it }

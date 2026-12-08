@@ -130,6 +130,33 @@ object AppGuideCatalog {
             actionRoute = GuideActionRoute.POSITIONS
         ),
         GuideTopic(
+            id = "balance_transfer",
+            category = GuideCategory.DAILY_CASH,
+            badge = "Baru v2.0",
+            title = "Pindah Saldo Antar Pos, Penyangga & Jajan",
+            summary = "Geser dana antar Pos Prioritas, Dana Penyangga, dan Saldo Jajan dengan cepat tanpa mengubah riwayat pemasukan.",
+            steps = listOf(
+                GuideStep(
+                    number = 1,
+                    title = "Ketuk Pindah Saldo di tab Pos",
+                    detail = "Buka tab Pos lalu ketuk tombol Pindah Saldo pada kartu ringkasan atau pilih Pindahkan Saldo dari menu titik tiga pada kartu pos."
+                ),
+                GuideStep(
+                    number = 2,
+                    title = "Pilih sumber, tujuan & nominal",
+                    detail = "Tentukan kantong asal, kantong tujuan, nominal transfer, serta aktifkan opsi tutup kekurangan pos jika memindahkan dana ke Pos Prioritas."
+                ),
+                GuideStep(
+                    number = 3,
+                    title = "Batalkan bila salah input",
+                    detail = "Riwayat pemindahan saldo tersimpan rapi di bagian bawah tab Pos dan bisa dibatalkan selama saldo tujuan masih mencukupi."
+                )
+            ),
+            tip = "Seluruh riwayat pindah saldo ikut tersimpan dan dipulihkan otomatis lewat Cadangan JSON.",
+            keywords = listOf("pindah saldo", "transfer", "pos", "penyangga", "jajan", "geser saldo", "batalkan"),
+            actionRoute = GuideActionRoute.POSITIONS
+        ),
+        GuideTopic(
             id = "daily_expense_funding",
             category = GuideCategory.EXPENSE_DEBT,
             badge = "Pengeluaran",
@@ -188,27 +215,27 @@ object AppGuideCatalog {
             id = "debts_receivables",
             category = GuideCategory.EXPENSE_DEBT,
             badge = "Hutang & Piutang",
-            title = "Catat Hutang, Piutang, Filter Orang & Cicilan",
-            summary = "Kelola daftar hutang maupun piutang per nama orang, atur dampak ke saldo saat mencatat, dan catat pembayaran cicilan dari Penyangga atau Jajan.",
+            title = "Hutang, Piutang, Rekap Bersih & Tagih WhatsApp",
+            summary = "Kelola hutang maupun piutang per orang, pantau selisih bersih antar dua arah, catat cicilan, dan kirim pengingat lewat WhatsApp.",
             steps = listOf(
                 GuideStep(
                     number = 1,
                     title = "Buka menu kiri atas → Hutang & Piutang",
-                    detail = "Pilih tab Hutang Saya atau Piutang Orang, isi nama orang, nominal, jatuh tempo, dan pilih apakah pencatatan awal ikut menambah/memotong saldo Penyangga atau Jajan."
+                    detail = "Pilih tab Hutang Saya atau Piutang, isi nama orang, nominal, jatuh tempo, dan atur dampak ke saldo Penyangga atau Jajan."
                 ),
                 GuideStep(
                     number = 2,
-                    title = "Cari & filter riwayat per nama orang",
-                    detail = "Gunakan kolom pencarian nama atau ketuk chip nama orang untuk melihat total sisa hutang/piutang khusus orang tersebut."
+                    title = "Cek Rekap Bersih per Orang",
+                    detail = "Buka kartu Rekap Bersih per Orang untuk melihat selisih otomatis jika satu orang memiliki catatan hutang dan piutang sekaligus."
                 ),
                 GuideStep(
                     number = 3,
-                    title = "Catat cicilan atau pelunasan",
-                    detail = "Ketuk Bayar/Terima Cicilan pada kartu, isi nominal, lalu pilih sumber atau tujuan dana (Tanpa ubah saldo, Dana Penyangga, atau Jajan) hingga lunas."
+                    title = "Catat cicilan atau kirim tagihan WhatsApp",
+                    detail = "Ketuk Bayar/Terima Cicilan untuk memperbarui sisa, atau tekan tombol WA untuk menyunting pesan pengingat lalu langsung kirim via WhatsApp."
                 )
             ),
-            tip = "Menu Hutang & Piutang menampilkan titik merah di Sidebar jika ada tagihan mendekati atau melewati jatuh tempo.",
-            keywords = listOf("hutang", "piutang", "cicilan", "lunas", "nama orang", "penyangga", "jajan", "filter"),
+            tip = "Anda bisa mengisi nomor WhatsApp opsional (seperti 0812...) agar langsung diarahkan ke ruang obrolan penerima, atau bagikan teks pesan secara umum.",
+            keywords = listOf("hutang", "piutang", "cicilan", "lunas", "nama orang", "rekap bersih", "selisih", "whatsapp", "wa", "tagih", "penyangga", "jajan"),
             actionRoute = GuideActionRoute.DEBTS_RECEIVABLES
         ),
         GuideTopic(
@@ -320,6 +347,60 @@ object AppGuideCatalog {
             tip = "Cadangan JSON tidak menyertakan PIN kunci aplikasi maupun API Key AI demi menjaga keamanan rahasia Anda.",
             keywords = listOf("laporan", "grafik", "pdf", "csv", "json", "cadangan", "ekspor", "impor", "backup"),
             actionRoute = GuideActionRoute.REPORTS
+        ),
+        GuideTopic(
+            id = "cashflow_calendar",
+            category = GuideCategory.REPORT_SYSTEM,
+            badge = "Baru v2.0",
+            title = "Kalender Arus Kas Harian & Progres Target",
+            summary = "Pantau hari mana target harian terpenuhi, hari kurang target, dan riwayat tutup kas dalam grid kalender bulanan.",
+            steps = listOf(
+                GuideStep(
+                    number = 1,
+                    title = "Buka dari Beranda atau Laporan",
+                    detail = "Ketuk chip Kalender di kartu Status Hari Ini pada Beranda, atau buka tab Laporan → Ringkasan lalu gulir ke Kalender Arus Kas."
+                ),
+                GuideStep(
+                    number = 2,
+                    title = "Baca warna status tiap tanggal",
+                    detail = "Hijau menandakan target harian terpenuhi, kuning berarti pemasukan belum mencapai target, dan merah untuk hari dengan pengeluaran saja."
+                ),
+                GuideStep(
+                    number = 3,
+                    title = "Ketuk tanggal untuk rincian & pintasan",
+                    detail = "Pilih tanggal mana saja guna melihat pemasukan, pengeluaran, dan selisih tutup kas hari itu, atau langsung catat masuk/keluar di tanggal tersebut."
+                )
+            ),
+            tip = "Gunakan panah bulan kiri/kanan di header kalender untuk membandingkan konsistensi target antar bulan.",
+            keywords = listOf("kalender", "arus kas", "harian", "bulanan", "target", "progres", "tutup kas"),
+            actionRoute = GuideActionRoute.REPORTS
+        ),
+        GuideTopic(
+            id = "home_widget",
+            category = GuideCategory.REPORT_SYSTEM,
+            badge = "Baru v2.0",
+            title = "Widget Layar Utama Android & Catat Cepat",
+            summary = "Pasang widget Atur Duit di layar utama HP untuk memantau saldo Penyangga, Jajan, progres target hari ini, dan pintasan masuk/keluar.",
+            steps = listOf(
+                GuideStep(
+                    number = 1,
+                    title = "Tambahkan widget dari layar utama Android",
+                    detail = "Tekan dan tahan area kosong di layar utama HP Anda, pilih menu Widget, lalu cari Atur Duit dan seret ke layar utama."
+                ),
+                GuideStep(
+                    number = 2,
+                    title = "Pantau saldo & segarkan langsung",
+                    detail = "Widget menampilkan Dana Penyangga, Saldo Jajan, dan progres target hari ini serta otomatis diperbarui setiap kali transaksi disimpan."
+                ),
+                GuideStep(
+                    number = 3,
+                    title = "Gunakan tombol + Masuk atau + Keluar",
+                    detail = "Ketuk + Masuk untuk langsung membuka Beranda hari ini, atau + Keluar untuk langsung membuka formulir pengeluaran (melewati kunci PIN jika aktif)."
+                )
+            ),
+            tip = "Jika Anda mengubah data lewat pencadangan atau ganti hari, ketuk ikon segarkan di pojok kanan atas widget untuk memuat ulang saldo terbaru.",
+            keywords = listOf("widget", "layar utama", "homescreen", "pintasan", "catat cepat", "saldo", "penyangga", "jajan"),
+            actionRoute = GuideActionRoute.HOME
         ),
         GuideTopic(
             id = "security_and_update",

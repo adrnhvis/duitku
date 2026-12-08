@@ -164,6 +164,34 @@ data class CoverFromBufferOutcome(
     val totalCovered: Long
 )
 
+data class BalanceTransferBucket(
+    val id: String,
+    val name: String,
+    val priority: Int,
+    val balance: Long,
+    val shortfall: Long,
+    val isSystemBucket: Boolean
+)
+
+data class BalanceTransferRecord(
+    val id: String,
+    val dateIso: String,
+    val fromId: String,
+    val fromName: String,
+    val toId: String,
+    val toName: String,
+    val amount: Long,
+    val shortfallCovered: Long = 0L,
+    val note: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+data class BalanceTransferOutcome(
+    val updatedSnapshot: AppDataSnapshot,
+    val record: BalanceTransferRecord,
+    val message: String
+)
+
 data class FullBackupData(
     val snapshot: AppDataSnapshot,
     val reminders: List<ReminderItem>,
@@ -172,5 +200,6 @@ data class FullBackupData(
     val expenseCategories: List<ExpenseCategory> = emptyList(),
     val dailyNotes: List<DailyNote> = emptyList(),
     val recurringTemplates: List<RecurringTemplate> = emptyList(),
-    val dailyCashCloses: List<DailyCashCloseRecord> = emptyList()
+    val dailyCashCloses: List<DailyCashCloseRecord> = emptyList(),
+    val balanceTransfers: List<BalanceTransferRecord> = emptyList()
 )

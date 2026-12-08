@@ -218,6 +218,29 @@ interface AppDao {
     @Query("DELETE FROM daily_cash_closes")
     suspend fun deleteAllDailyCashCloses()
 
+    // ==================== TRANSFER SALDO ANTAR POS ====================
+
+    @Query("SELECT * FROM balance_transfers ORDER BY createdAtMillis DESC")
+    fun observeBalanceTransfers(): Flow<List<BalanceTransferEntity>>
+
+    @Query("SELECT * FROM balance_transfers ORDER BY createdAtMillis DESC")
+    suspend fun getBalanceTransfersOnce(): List<BalanceTransferEntity>
+
+    @Query("SELECT * FROM balance_transfers WHERE id = :transferId")
+    suspend fun getBalanceTransferById(transferId: String): BalanceTransferEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBalanceTransfer(record: BalanceTransferEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBalanceTransfers(records: List<BalanceTransferEntity>)
+
+    @Query("DELETE FROM balance_transfers WHERE id = :transferId")
+    suspend fun deleteBalanceTransferById(transferId: String)
+
+    @Query("DELETE FROM balance_transfers")
+    suspend fun deleteAllBalanceTransfers()
+
     @Transaction
     suspend fun replaceAllData(
         settings: AppSettingsEntity,
@@ -229,7 +252,8 @@ interface AppDao {
         dailyExpenses: List<DailyExpenseEntity> = emptyList(),
         dailyNotes: List<DailyNoteEntity> = emptyList(),
         recurringTemplates: List<RecurringTemplateEntity> = emptyList(),
-        dailyCashCloses: List<DailyCashCloseEntity> = emptyList()
+        dailyCashCloses: List<DailyCashCloseEntity> = emptyList(),
+        balanceTransfers: List<BalanceTransferEntity> = emptyList()
     ) {
         deleteAllHistory()
         deleteAllPositions()
@@ -240,6 +264,7 @@ interface AppDao {
         deleteAllDailyNotes()
         deleteAllRecurringTemplates()
         deleteAllDailyCashCloses()
+        deleteAllBalanceTransfers()
         upsertSettings(settings)
         upsertPositions(positions)
         if (history.isNotEmpty()) {
@@ -265,6 +290,9 @@ interface AppDao {
         }
         if (dailyCashCloses.isNotEmpty()) {
             upsertDailyCashCloses(dailyCashCloses)
+        }
+        if (balanceTransfers.isNotEmpty()) {
+            upsertBalanceTransfers(balanceTransfers)
         }
     }
 }

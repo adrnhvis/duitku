@@ -54,6 +54,10 @@ fun ReportsScreen(
     onRequestAiAdvice: () -> Unit = {},
     onOpenAiSettings: () -> Unit = {},
     onOpenDailyCashClose: () -> Unit = {},
+    onShiftCalendarMonth: (Int) -> Unit = {},
+    onSelectCalendarDate: (String) -> Unit = {},
+    onOpenHomeForDate: (String) -> Unit = {},
+    onOpenExpensesForDate: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isReducedMotion = rememberReducedMotion()
@@ -141,6 +145,10 @@ fun ReportsScreen(
                         onRequestAiAdvice = onRequestAiAdvice,
                         onOpenAiSettings = onOpenAiSettings,
                         onOpenDailyCashClose = onOpenDailyCashClose,
+                        onShiftCalendarMonth = onShiftCalendarMonth,
+                        onSelectCalendarDate = onSelectCalendarDate,
+                        onOpenHomeForDate = onOpenHomeForDate,
+                        onOpenExpensesForDate = onOpenExpensesForDate,
                         dateRangePicker = dateRangePickerSlot
                     )
                 }

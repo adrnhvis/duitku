@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -73,6 +74,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.AllocationEngine
+import com.example.domain.BalanceTransferEngine
 import com.example.domain.PositionGoalEngine
 import com.example.domain.model.BudgetPosition
 import com.example.domain.model.PositionWithTarget
@@ -80,6 +82,8 @@ import kotlin.math.ceil
 import kotlin.math.roundToInt
 import com.example.ui.components.AlertBanner
 import com.example.ui.components.AnimatedMoneyText
+import com.example.ui.components.BalanceTransferBottomSheet
+import com.example.ui.components.BalanceTransferHistoryCard
 import com.example.ui.components.BannerTone
 import com.example.ui.components.FloatingBottomNavTotalHeight
 import com.example.ui.components.IsoDatePickerDialog
@@ -123,10 +127,15 @@ fun PositionsScreen(
     onSavePosition: (editId: String?, name: String, percent: Double, priority: Int, goalBalance: Long?) -> String?,
     onDeletePosition: (String) -> Unit,
     onUpdatePositionGoal: (posId: String, goalBalance: Long?) -> String? = { _, _ -> null },
+    onExecuteTransfer: (fromId: String, toId: String, amount: Long, dateIso: String, note: String, coverTargetShortfall: Boolean) -> String? = { _, _, _, _, _, _ -> null },
+    onDeleteTransfer: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val sem = LocalSemanticColors.current
     val breakdown = uiState.breakdown
+    val transferBuckets = remember(uiState.snapshot) {
+        BalanceTransferEngine.listBuckets(uiState.snapshot)
+    }
     val goalStatuses = remember(breakdown, uiState.snapshot.history) {
         PositionGoalEngine.evaluateAllGoals(breakdown, uiState.snapshot.history)
     }
@@ -139,6 +148,21 @@ fun PositionsScreen(
     var editingPosition by remember { mutableStateOf<BudgetPosition?>(null) }
     var deletingPosition by remember { mutableStateOf<BudgetPosition?>(null) }
     var editingGoalItem by remember { mutableStateOf<PositionWithTarget?>(null) }
+    var showTransferSheet by remember { mutableStateOf(false) }
+    var transferInitialFromId by remember { mutableStateOf<String?>(null) }
+
+    if (showTransferSheet) {
+        BalanceTransferBottomSheet(
+            buckets = transferBuckets,
+            initialFromId = transferInitialFromId,
+            isProcessing = uiState.isProcessingTransaction,
+            onDismiss = {
+                showTransferSheet = false
+                transferInitialFromId = null
+            },
+            onExecuteTransfer = onExecuteTransfer
+        )
+    }
 
     spendTarget?.let { target ->
         SpendBottomSheet(
@@ -258,7 +282,11 @@ fun PositionsScreen(
                 CompositionSummaryCard(
                     posTotal = posSum,
                     bufferBalance = uiState.snapshot.bufferBalance,
-                    jajanBalance = uiState.snapshot.jajanBalance
+                    jajanBalance = uiState.snapshot.jajanBalance,
+                    onTransferClick = {
+                        transferInitialFromId = null
+                        showTransferSheet = true
+                    }
                 )
             }
 
@@ -367,6 +395,20 @@ fun PositionsScreen(
                                     expanded = menuExpanded,
                                     onDismissRequest = { menuExpanded = false }
                                 ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Pindahkan Saldo",
+                                                style = MaterialTheme.typography.bodyMedium
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            transferInitialFromId = pos.id
+                                            showTransferSheet = true
+                                        },
+                                        modifier = Modifier.testTag("transfer_from_pos_${pos.id}")
+                                    )
                                     DropdownMenuItem(
                                         text = {
                                             Text(
@@ -567,6 +609,16 @@ fun PositionsScreen(
                 }
             }
 
+            if (uiState.balanceTransfers.isNotEmpty()) {
+                item(key = "balance_transfer_history_section") {
+                    BalanceTransferHistoryCard(
+                        transfers = uiState.balanceTransfers,
+                        isProcessing = uiState.isProcessingTransaction,
+                        onRevertTransfer = onDeleteTransfer
+                    )
+                }
+            }
+
             // Ruang kosong di akhir daftar agar kartu terakhir tidak tertimpa tombol "Tambah Pos"
             item(key = "positions_bottom_spacer") {
                 Spacer(modifier = Modifier.height(72.dp))
@@ -616,7 +668,8 @@ fun PositionsScreen(
 private fun CompositionSummaryCard(
     posTotal: Long,
     bufferBalance: Long,
-    jajanBalance: Long
+    jajanBalance: Long,
+    onTransferClick: () -> Unit
 ) {
     val sem = LocalSemanticColors.current
     val totalActual = posTotal + bufferBalance + jajanBalance
@@ -631,17 +684,42 @@ private fun CompositionSummaryCard(
     val jajColor = sem.info
 
     SectionCard(modifier = Modifier.testTag("pos_composition_bar")) {
-        Text(
-            text = "Total Saldo Terkumpul",
-            style = MaterialTheme.typography.labelLarge,
-            color = sem.mutedText
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        MoneyText(
-            text = AllocationEngine.formatRupiah(totalActual),
-            color = if (totalActual < 0L) sem.danger else MaterialTheme.colorScheme.onSurface,
-            fontSize = 28.sp
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Total Saldo Terkumpul",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = sem.mutedText
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                MoneyText(
+                    text = AllocationEngine.formatRupiah(totalActual),
+                    color = if (totalActual < 0L) sem.danger else MaterialTheme.colorScheme.onSurface,
+                    fontSize = 26.sp
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            OutlinedButton(
+                onClick = onTransferClick,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("open_balance_transfer_button"),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                shape = MaterialTheme.shapes.small
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SwapHoriz,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Pindah Saldo", style = MaterialTheme.typography.labelLarge)
+            }
+        }
 
         Spacer(modifier = Modifier.height(12.dp))
 

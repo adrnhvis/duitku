@@ -127,3 +127,18 @@ data class DailyCashCloseEntity(
     val note: String,
     val closedAtMillis: Long
 )
+
+@Entity(tableName = "balance_transfers")
+data class BalanceTransferEntity(
+    @PrimaryKey val id: String,
+    val dateIso: String,
+    val fromId: String,
+    val fromName: String,
+    val toId: String,
+    val toName: String,
+    val amount: Long,
+    val shortfallCovered: Long,
+    val note: String,
+    val createdAtMillis: Long
+)
+

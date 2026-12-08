@@ -503,7 +503,8 @@ internal fun ReminderItemCard(
     onToggleStatus: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
-    onRecordPayment: () -> Unit
+    onRecordPayment: () -> Unit,
+    onShareWhatsApp: (() -> Unit)? = null
 ) {
     val sem = LocalSemanticColors.current
     val isDone = item.status == ReminderStatus.SELESAI
@@ -804,6 +805,18 @@ internal fun ReminderItemCard(
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text("Edit", style = MaterialTheme.typography.labelLarge)
+            }
+            if (onShareWhatsApp != null) {
+                OutlinedButton(
+                    onClick = onShareWhatsApp,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("share_wa_reminder_${item.id}"),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    shape = MaterialTheme.shapes.small
+                ) {
+                    Text("WA", style = MaterialTheme.typography.labelLarge)
+                }
             }
             OutlineDeleteIconButton(
                 contentDescription = "Hapus ${item.judul}",

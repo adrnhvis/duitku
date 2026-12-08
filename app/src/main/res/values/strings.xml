@@ -7,4 +7,15 @@
     <string name="ai_quick_expense_pick_photo">Pilih Foto Struk</string>
     <string name="ai_quick_expense_take_photo">Ambil Foto</string>
     <string name="ai_quick_expense_confirm_selected">Simpan Terpilih</string>
+
+    <!-- Widget Layar Utama -->
+    <string name="widget_description">Lihat saldo Penyangga, Jajan, progres target hari ini, dan catat cepat masuk/keluar.</string>
+    <string name="widget_loading_subtitle">Hari ini</string>
+    <string name="widget_loading_progress">Memuat progres target hari ini…</string>
+    <string name="widget_label_buffer">Dana Penyangga</string>
+    <string name="widget_label_jajan">Saldo Jajan</string>
+    <string name="widget_zero_rupiah">Rp 0</string>
+    <string name="widget_refresh_cd">Segarkan saldo widget</string>
+    <string name="widget_action_quick_income">+ Masuk</string>
+    <string name="widget_action_quick_expense">+ Keluar</string>
 </resources>

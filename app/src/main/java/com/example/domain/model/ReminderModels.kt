@@ -94,6 +94,19 @@ data class DebtPersonSummary(
     val remainingTotal: Long
 )
 
+data class PersonNetDebtSummary(
+    val personName: String,
+    val totalReceivableRemaining: Long,
+    val totalDebtRemaining: Long,
+    val activeReceivableCount: Int,
+    val activeDebtCount: Int,
+    val nearestDueDateIso: String?
+) {
+    /** Positif = orang tersebut berhutang bersih ke pengguna; Negatif = pengguna berhutang bersih ke orang tersebut. */
+    val netReceivableAmount: Long
+        get() = totalReceivableRemaining - totalDebtRemaining
+}
+
 data class ReminderItem(
     val id: String,
     val jenis: ReminderType,

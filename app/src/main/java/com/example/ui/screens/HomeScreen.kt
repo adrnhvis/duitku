@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Calculate
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -130,6 +131,7 @@ fun HomeScreen(
     onInstallReadyUpdate: () -> Unit = {},
     onOpenUpdateDownload: (String) -> Unit = {},
     onDismissUpdateBanner: () -> Unit = {},
+    onOpenCashflowCalendar: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val sem = LocalSemanticColors.current
@@ -459,7 +461,8 @@ fun HomeScreen(
                     todayEntries = todayEntries,
                     totalTarget = uiState.snapshot.totalTarget,
                     bufferBalance = uiState.snapshot.bufferBalance,
-                    totalShortfall = uiState.totalShortfall
+                    totalShortfall = uiState.totalShortfall,
+                    onOpenCalendar = onOpenCashflowCalendar
                 )
             }
 
@@ -796,7 +799,8 @@ private fun TodayStatusCard(
     todayEntries: List<DailyHistoryEntry>,
     totalTarget: Long,
     bufferBalance: Long,
-    totalShortfall: Long
+    totalShortfall: Long,
+    onOpenCalendar: () -> Unit
 ) {
     val todayGroup: DailyIncomeGroup? = remember(todayEntries, totalTarget) {
         AllocationEngine.groupHistoryByDate(todayEntries, totalTarget).firstOrNull()
@@ -843,14 +847,24 @@ private fun TodayStatusCard(
     ) {
         Column {
             if (todayGroup == null) {
-                Text(
-                    text = "STATUS HARI INI",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = heroMuted,
-                    letterSpacing = 1.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "STATUS HARI INI",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = heroMuted,
+                        letterSpacing = 1.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    HeroCalendarShortcutButton(
+                        heroText = heroText,
+                        onClick = onOpenCalendar
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = "Belum dicatat hari ini",
                     style = MaterialTheme.typography.titleLarge,
@@ -921,19 +935,28 @@ private fun TodayStatusCard(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    if (todayGroup.entries.size > 1) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = Color.White.copy(alpha = 0.16f)
-                        ) {
-                            Text(
-                                text = "${todayGroup.entries.size} kali catat",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = heroText,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                            )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (todayGroup.entries.size > 1) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color.White.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = "${todayGroup.entries.size} kali catat",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = heroText,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                )
+                            }
                         }
+                        HeroCalendarShortcutButton(
+                            heroText = heroText,
+                            onClick = onOpenCalendar
+                        )
                     }
                 }
 
@@ -1047,6 +1070,50 @@ private fun TodayStatusCard(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroCalendarShortcutButton(
+    heroText: Color,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(
+                role = Role.Button,
+                onClickLabel = "Buka kalender arus kas",
+                onClick = onClick
+            )
+            .testTag("home_open_calendar_button"),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = Color.White.copy(alpha = 0.16f),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CalendarMonth,
+                    contentDescription = "Buka kalender arus kas",
+                    tint = heroText,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "Kalender",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = heroText,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
     }

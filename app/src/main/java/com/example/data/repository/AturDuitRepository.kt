@@ -6,6 +6,7 @@ import com.example.ai.FinancialAdvicePromptBuilder
 import com.example.data.local.AppDao
 import com.example.data.local.AppDatabase
 import com.example.data.local.AppSettingsEntity
+import com.example.data.local.BalanceTransferEntity
 import com.example.data.local.DailyCashCloseEntity
 import com.example.data.local.DailyExpenseEntity
 import com.example.data.local.DailyNoteEntity
@@ -16,11 +17,14 @@ import com.example.data.local.PositionEntity
 import com.example.data.local.RecurringTemplateEntity
 import com.example.data.local.ReminderEntity
 import com.example.domain.AllocationEngine
+import com.example.domain.BalanceTransferEngine
 import com.example.domain.DailyExpenseEngine
 import com.example.domain.DailyNoteEngine
 import com.example.domain.ReminderEngine
 import com.example.domain.model.AllocationResult
 import com.example.domain.model.AppDataSnapshot
+import com.example.domain.model.BalanceTransferOutcome
+import com.example.domain.model.BalanceTransferRecord
 import com.example.domain.model.BudgetPosition
 import com.example.domain.model.CategoryLimitPeriod
 import com.example.domain.model.CoverFromBufferOutcome
@@ -118,6 +122,10 @@ class AturDuitRepository(
     }
 
     val dailyCashClosesFlow: Flow<List<DailyCashCloseRecord>> = dao.observeDailyCashCloses().map { list ->
+        list.map { it.toDomain() }
+    }
+
+    val balanceTransfersFlow: Flow<List<BalanceTransferRecord>> = dao.observeBalanceTransfers().map { list ->
         list.map { it.toDomain() }
     }
 
@@ -227,6 +235,52 @@ class AturDuitRepository(
                 dao.upsertPositions(outcome.updatedSnapshot.positions.map { it.toEntity() })
             }
             outcome
+        }
+    }
+
+    suspend fun executeBalanceTransfer(
+        fromId: String,
+        toId: String,
+        amount: Long,
+        dateIso: String = AllocationEngine.todayIso(),
+        note: String = "",
+        coverTargetShortfall: Boolean = true
+    ): Result<BalanceTransferOutcome> {
+        return database.withTransaction {
+            val current = loadCurrentSnapshot()
+            val lastCheck = dao.getSettingsOnce()?.lastReminderCheckMillis ?: 0L
+            val result = BalanceTransferEngine.executeTransfer(
+                snapshot = current,
+                fromId = fromId,
+                toId = toId,
+                amount = amount,
+                dateIso = dateIso,
+                note = note,
+                coverTargetShortfall = coverTargetShortfall
+            )
+            result.onSuccess { outcome ->
+                dao.upsertSettings(outcome.updatedSnapshot.toSettingsEntity(lastCheck))
+                dao.upsertPositions(outcome.updatedSnapshot.positions.map { it.toEntity() })
+                dao.upsertBalanceTransfer(outcome.record.toEntity())
+            }
+            result
+        }
+    }
+
+    suspend fun deleteBalanceTransfer(transferId: String): Result<String> {
+        return database.withTransaction {
+            val entity = dao.getBalanceTransferById(transferId)
+                ?: return@withTransaction Result.failure(IllegalArgumentException("Riwayat transfer tidak ditemukan."))
+            val record = entity.toDomain()
+            val current = loadCurrentSnapshot()
+            val lastCheck = dao.getSettingsOnce()?.lastReminderCheckMillis ?: 0L
+            val reverted = BalanceTransferEngine.revertTransfer(current, record)
+            reverted.map { nextSnapshot ->
+                dao.upsertSettings(nextSnapshot.toSettingsEntity(lastCheck))
+                dao.upsertPositions(nextSnapshot.positions.map { it.toEntity() })
+                dao.deleteBalanceTransferById(transferId)
+                "Transfer ${AllocationEngine.formatRupiah(record.amount)} (${record.fromName} → ${record.toName}) dibatalkan & saldo dikembalikan."
+            }
         }
     }
 
@@ -1034,6 +1088,8 @@ class AturDuitRepository(
         }
     }
 
+    suspend fun getSnapshotOnce(): AppDataSnapshot = loadCurrentSnapshot()
+
     private suspend fun loadCurrentSnapshot(): AppDataSnapshot {
         val settings = dao.getSettingsOnce()
         if (settings == null) {
@@ -1075,7 +1131,8 @@ class AturDuitRepository(
             dailyExpenses = backup.dailyExpenses.map { it.toEntity() },
             dailyNotes = backup.dailyNotes.map { it.toEntity() },
             recurringTemplates = backup.recurringTemplates.map { it.toEntity() },
-            dailyCashCloses = backup.dailyCashCloses.map { it.toEntity() }
+            dailyCashCloses = backup.dailyCashCloses.map { it.toEntity() },
+            balanceTransfers = backup.balanceTransfers.map { it.toEntity() }
         )
     }
 
@@ -1338,5 +1395,33 @@ class AturDuitRepository(
             discrepancy = discrepancy,
             note = note,
             closedAtMillis = closedAtMillis
+        )
+
+    private fun BalanceTransferRecord.toEntity(): BalanceTransferEntity =
+        BalanceTransferEntity(
+            id = id,
+            dateIso = dateIso,
+            fromId = fromId,
+            fromName = fromName,
+            toId = toId,
+            toName = toName,
+            amount = amount,
+            shortfallCovered = shortfallCovered,
+            note = note,
+            createdAtMillis = createdAtMillis
+        )
+
+    private fun BalanceTransferEntity.toDomain(): BalanceTransferRecord =
+        BalanceTransferRecord(
+            id = id,
+            dateIso = dateIso,
+            fromId = fromId,
+            fromName = fromName,
+            toId = toId,
+            toName = toName,
+            amount = amount,
+            shortfallCovered = shortfallCovered,
+            note = note,
+            createdAtMillis = createdAtMillis
         )
 }

@@ -159,21 +159,29 @@ import com.example.ui.viewmodel.UiMessageEvent
 import com.example.update.AndroidAppUpdateDownloader
 import com.example.update.AndroidAppUpdateStorage
 import com.example.update.GitHubAppUpdateChecker
+import com.example.widget.AturDuitWidgetProvider
+import com.example.widget.WidgetSnapshotCache
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var biometricAdapter: AndroidBiometricPlatformAdapter
+    private val widgetActionState = mutableStateOf<String?>(null)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         configureAppCheck(this, intent)
+        val incomingAction = extractWidgetAction(intent)
+        if (incomingAction != null) {
+            widgetActionState.value = incomingAction
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Configure Firebase App Check with launch intent before any UI, ViewModel, or Firebase call
         configureAppCheck(this, intent)
+        widgetActionState.value = extractWidgetAction(intent)
         enableEdgeToEdge()
 
         val db = AppDatabase.getInstance(applicationContext)
@@ -210,7 +218,10 @@ class MainActivity : ComponentActivity() {
                     themePreferenceStorage = themePreferenceStorage,
                     appUpdateStorage = appUpdateStorage,
                     appUpdateChecker = appUpdateChecker,
-                    appUpdateDownloader = appUpdateDownloader
+                    appUpdateDownloader = appUpdateDownloader,
+                    onSnapshotSynced = { snapshot ->
+                        WidgetSnapshotCache.saveAndNotifyWidgets(applicationContext, snapshot)
+                    }
                 )
             )
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -227,9 +238,21 @@ class MainActivity : ComponentActivity() {
                 }
             }
             AturDuitTheme(darkTheme = effectiveDarkTheme) {
-                AturDuitApp(viewModel = viewModel)
+                AturDuitApp(
+                    viewModel = viewModel,
+                    widgetAction = widgetActionState.value,
+                    onWidgetActionConsumed = {
+                        widgetActionState.value = null
+                        intent?.removeExtra(AturDuitWidgetProvider.EXTRA_WIDGET_ACTION)
+                    }
+                )
             }
         }
+    }
+
+    private fun extractWidgetAction(launchIntent: Intent?): String? {
+        return launchIntent?.getStringExtra(AturDuitWidgetProvider.EXTRA_WIDGET_ACTION)
+            ?.takeIf { it.isNotBlank() }
     }
 
     override fun onDestroy() {
@@ -241,7 +264,11 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun AturDuitApp(viewModel: AturDuitViewModel) {
+fun AturDuitApp(
+    viewModel: AturDuitViewModel,
+    widgetAction: String? = null,
+    onWidgetActionConsumed: () -> Unit = {}
+) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
@@ -291,6 +318,13 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
     LaunchedEffect(uiState.appLockState.isLocked) {
         if (uiState.appLockState.isLocked) {
             showExitDialog = false
+        }
+    }
+
+    LaunchedEffect(widgetAction) {
+        if (!widgetAction.isNullOrBlank()) {
+            viewModel.handleWidgetLaunchAction(widgetAction)
+            onWidgetActionConsumed()
         }
     }
 
@@ -821,7 +855,8 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
                                                         viewModel.notifyMessage(msg)
                                                     }
                                                 },
-                                                onDismissUpdateBanner = viewModel::dismissAppUpdateBanner
+                                                onDismissUpdateBanner = viewModel::dismissAppUpdateBanner,
+                                                onOpenCashflowCalendar = viewModel::openCashflowCalendar
                                             )
 
                                             AppTab.Positions -> PositionsScreen(
@@ -829,7 +864,9 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
                                                 onSpendConfirm = viewModel::spendFromPos,
                                                 onSavePosition = viewModel::savePosition,
                                                 onDeletePosition = viewModel::deletePosition,
-                                                onUpdatePositionGoal = viewModel::updatePositionGoal
+                                                onUpdatePositionGoal = viewModel::updatePositionGoal,
+                                                onExecuteTransfer = viewModel::executeBalanceTransfer,
+                                                onDeleteTransfer = viewModel::deleteBalanceTransfer
                                             )
 
                                             AppTab.Expenses -> ExpensesScreen(
@@ -845,7 +882,8 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
                                                 },
                                                 onSaveRecurringTemplate = viewModel::saveRecurringTemplate,
                                                 onDeleteRecurringTemplate = viewModel::deleteRecurringTemplate,
-                                                onRecordIncomeFromTemplate = viewModel::recordIncomeFromTemplate
+                                                onRecordIncomeFromTemplate = viewModel::recordIncomeFromTemplate,
+                                                onConsumeQuickExpenseTrigger = viewModel::consumeQuickExpenseTrigger
                                             )
 
                                             AppTab.Tasks -> TasksScreen(
@@ -889,7 +927,11 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
                                                 },
                                                 onOpenDailyCashClose = {
                                                     viewModel.openDailyCashClose(AllocationEngine.todayIso())
-                                                }
+                                                },
+                                                onShiftCalendarMonth = viewModel::shiftCalendarMonth,
+                                                onSelectCalendarDate = viewModel::selectCalendarDate,
+                                                onOpenHomeForDate = viewModel::openHomeForDate,
+                                                onOpenExpensesForDate = viewModel::openExpensesForDate
                                             )
                                         }
 
@@ -901,7 +943,8 @@ fun AturDuitApp(viewModel: AturDuitViewModel) {
                                             onSaveDebtReminder = viewModel::saveDebtReminder,
                                             onToggleStatus = viewModel::toggleReminderStatus,
                                             onDeleteReminder = viewModel::deleteReminder,
-                                            onRecordPayment = viewModel::recordInstallmentPayment
+                                            onRecordPayment = viewModel::recordInstallmentPayment,
+                                            onNotifyMessage = viewModel::notifyMessage
                                         )
 
                                         AppDestination.DailyNotes -> DailyNotesScreen(

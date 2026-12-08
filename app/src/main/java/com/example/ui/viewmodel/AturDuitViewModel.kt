@@ -24,6 +24,8 @@ import com.example.data.repository.AturDuitRepository
 import com.example.data.repository.ConfirmedAiExpenseInput
 import com.example.domain.AllocationEngine
 import com.example.domain.AppUpdateEngine
+import com.example.domain.BalanceTransferEngine
+import com.example.domain.CashflowCalendarEngine
 import com.example.domain.DailyExpenseEngine
 import com.example.domain.DailyNoteEngine
 import com.example.domain.RecurringAndCashCloseEngine
@@ -31,6 +33,7 @@ import com.example.domain.ReminderEngine
 import com.example.domain.ReportAnalyticsAndSearchEngine
 import com.example.domain.model.AllocationResult
 import com.example.domain.model.AppDataSnapshot
+import com.example.domain.model.BalanceTransferRecord
 import com.example.domain.model.BudgetPosition
 import com.example.domain.model.CategoryLimitAlertTone
 import com.example.domain.model.CategoryLimitPeriod
@@ -244,6 +247,11 @@ data class AturDuitUiState(
     val appUpdateConfig: AppUpdateConfig = AppUpdateConfig(),
     val appUpdateStatus: AppUpdateStatus = AppUpdateStatus.Idle,
     val appUpdateDownloadState: AppUpdateDownloadState = AppUpdateDownloadState.Idle,
+    // v2.0: Pindah Saldo antar Pos, Kalender Arus Kas & Widget Shortcut
+    val balanceTransfers: List<BalanceTransferRecord> = emptyList(),
+    val selectedCalendarMonthIso: String = CashflowCalendarEngine.currentMonthIso(),
+    val selectedCalendarDateIso: String = AllocationEngine.todayIso(),
+    val quickExpenseTriggerToken: Long = 0L,
     // Penanda transaksi mutasi data sedang berjalan (mencegah eksekusi ganda)
     val isProcessingTransaction: Boolean = false
 ) {
@@ -294,7 +302,8 @@ class AturDuitViewModel(
     private val appUpdateStorage: AppUpdateStorage = InMemoryAppUpdateStorage(),
     private val appUpdateChecker: AppUpdateChecker = GitHubAppUpdateChecker(),
     private val appUpdateDownloader: AppUpdateDownloader = NoOpAppUpdateDownloader(),
-    private val currentVersionProvider: () -> String = { BuildConfig.VERSION_NAME }
+    private val currentVersionProvider: () -> String = { BuildConfig.VERSION_NAME },
+    private val onSnapshotSynced: (AppDataSnapshot) -> Unit = {}
 ) : ViewModel() {
 
     private val initialLockState = appLockService.loadInitialState()
@@ -330,6 +339,7 @@ class AturDuitViewModel(
     private var backgroundedAtMillis: Long = 0L
     private var lastUserInteractionMillis: Long = System.currentTimeMillis()
     private var pendingLockedBannerAlert: FiredReminderAlert? = null
+    private var pendingWidgetLaunchAction: String? = null
     private val transactionLock = Any()
     private var transactionInFlight: Boolean = false
     private var appUpdateDownloadJob: Job? = null
@@ -426,6 +436,15 @@ class AturDuitViewModel(
                         snapshot = snapshot,
                         breakdown = breakdown
                     )
+                }
+                onSnapshotSynced(snapshot)
+            }
+        }
+
+        viewModelScope.launch {
+            repository.balanceTransfersFlow.collect { transfers ->
+                _uiState.update { state ->
+                    state.copy(balanceTransfers = transfers)
                 }
             }
         }
@@ -703,6 +722,61 @@ class AturDuitViewModel(
             } else {
                 emitMessage("Tidak ada kekurangan atau saldo penyangga kosong.")
             }
+        }
+    }
+
+    fun executeBalanceTransfer(
+        fromId: String,
+        toId: String,
+        amount: Long,
+        dateIso: String = AllocationEngine.todayIso(),
+        note: String = "",
+        coverTargetShortfall: Boolean = true
+    ): String? {
+        onUserInteraction()
+        if (amount <= 0L) return "Nominal transfer harus lebih dari Rp 0."
+        if (fromId.isBlank() || toId.isBlank()) return "Pilih sumber dan tujuan saldo terlebih dahulu."
+        if (fromId == toId) return "Sumber dan tujuan transfer tidak boleh sama."
+
+        val snapshot = _uiState.value.snapshot
+        val preview = BalanceTransferEngine.executeTransfer(
+            snapshot = snapshot,
+            fromId = fromId,
+            toId = toId,
+            amount = amount,
+            dateIso = dateIso,
+            note = note,
+            coverTargetShortfall = coverTargetShortfall
+        )
+        preview.onFailure { err ->
+            return err.message ?: "Transfer saldo tidak dapat diproses."
+        }
+
+        launchSingleFlightTransaction {
+            val result = repository.executeBalanceTransfer(
+                fromId = fromId,
+                toId = toId,
+                amount = amount,
+                dateIso = dateIso,
+                note = note,
+                coverTargetShortfall = coverTargetShortfall
+            )
+            result.fold(
+                onSuccess = { outcome -> emitMessage(outcome.message) },
+                onFailure = { err -> emitMessage(err.message ?: "Gagal memindahkan saldo.") }
+            )
+        }
+        return null
+    }
+
+    fun deleteBalanceTransfer(transferId: String) {
+        onUserInteraction()
+        launchSingleFlightTransaction {
+            val result = repository.deleteBalanceTransfer(transferId)
+            result.fold(
+                onSuccess = { msg -> emitMessage(msg) },
+                onFailure = { err -> emitMessage(err.message ?: "Transfer tidak dapat dibatalkan.") }
+            )
         }
     }
 
@@ -1071,6 +1145,113 @@ class AturDuitViewModel(
                 selectedMonthIso = monthIso
             )
         }
+    }
+
+    // ==================== KALENDER ARUS KAS BULANAN & WIDGET ====================
+
+    fun selectCalendarMonth(monthIso: String) {
+        onUserInteraction()
+        val targetDate = if (_uiState.value.selectedCalendarDateIso.startsWith(monthIso)) {
+            _uiState.value.selectedCalendarDateIso
+        } else if (monthIso == CashflowCalendarEngine.currentMonthIso()) {
+            AllocationEngine.todayIso()
+        } else {
+            "$monthIso-01"
+        }
+        _uiState.update {
+            it.copy(
+                selectedCalendarMonthIso = monthIso,
+                selectedCalendarDateIso = targetDate
+            )
+        }
+    }
+
+    fun shiftCalendarMonth(deltaMonths: Int) {
+        onUserInteraction()
+        val nextMonth = CashflowCalendarEngine.shiftMonthIso(
+            _uiState.value.selectedCalendarMonthIso,
+            deltaMonths
+        )
+        selectCalendarMonth(nextMonth)
+    }
+
+    fun selectCalendarDate(dateIso: String) {
+        onUserInteraction()
+        val monthIso = if (dateIso.length >= 7) dateIso.take(7) else _uiState.value.selectedCalendarMonthIso
+        _uiState.update {
+            it.copy(
+                selectedCalendarMonthIso = monthIso,
+                selectedCalendarDateIso = dateIso
+            )
+        }
+    }
+
+    fun openCashflowCalendar() {
+        onUserInteraction()
+        val today = AllocationEngine.todayIso()
+        _uiState.update {
+            it.copy(
+                selectedReportSegment = ReportSegment.Summary,
+                selectedCalendarMonthIso = today.take(7),
+                selectedCalendarDateIso = today
+            )
+        }
+        selectTab(AppTab.Reports)
+    }
+
+    fun openHomeForDate(dateIso: String) {
+        onUserInteraction()
+        _uiState.update { it.copy(selectedDateIso = dateIso.ifBlank { AllocationEngine.todayIso() }) }
+        selectTab(AppTab.Home)
+    }
+
+    fun openExpensesForDate(dateIso: String) {
+        onUserInteraction()
+        val monthIso = if (dateIso.length >= 7) dateIso.take(7) else AllocationEngine.currentMonthIso()
+        _uiState.update {
+            it.copy(
+                selectedExpenseMonthIso = monthIso,
+                expenseTypeFilter = null,
+                expenseSourceFilterId = null,
+                expenseCategoryFilterId = null
+            )
+        }
+        selectTab(AppTab.Expenses)
+    }
+
+    fun handleWidgetLaunchAction(action: String?) {
+        val clean = action?.trim().orEmpty()
+        if (clean.isEmpty()) return
+        if (_uiState.value.appLockState.isLocked) {
+            pendingWidgetLaunchAction = clean
+            return
+        }
+        applyWidgetLaunchAction(clean)
+    }
+
+    private fun applyWidgetLaunchAction(action: String) {
+        onUserInteraction()
+        when (action) {
+            "quick_income" -> {
+                _uiState.update { it.copy(selectedDateIso = AllocationEngine.todayIso()) }
+                selectTab(AppTab.Home)
+            }
+            "quick_expense" -> {
+                val nowToken = System.currentTimeMillis()
+                openTodayExpenses()
+                _uiState.update { it.copy(quickExpenseTriggerToken = nowToken) }
+            }
+            "open_calendar" -> {
+                openCashflowCalendar()
+            }
+            else -> {
+                selectTab(AppTab.Home)
+            }
+        }
+    }
+
+    fun consumeQuickExpenseTrigger() {
+        _uiState.update { it.copy(quickExpenseTriggerToken = 0L) }
     }
 
     fun savePosition(
@@ -1508,6 +1689,8 @@ class AturDuitViewModel(
                 lastUserInteractionMillis = System.currentTimeMillis()
                 val bufferedAlert = pendingLockedBannerAlert
                 pendingLockedBannerAlert = null
+                val bufferedWidgetAction = pendingWidgetLaunchAction
+                pendingWidgetLaunchAction = null
                 _uiState.update {
                     it.copy(
                         appLockState = it.appLockState.copy(isLocked = false, failedAttempts = 0),
@@ -1516,6 +1699,9 @@ class AturDuitViewModel(
                         hasAutoPromptedBiometricForSession = false,
                         activeBannerAlert = bufferedAlert ?: it.activeBannerAlert
                     )
+                }
+                if (bufferedWidgetAction != null) {
+                    applyWidgetLaunchAction(bufferedWidgetAction)
                 }
             }
             is PinVerifyOutcome.WrongPin -> {
@@ -1559,6 +1745,8 @@ class AturDuitViewModel(
                 lastUserInteractionMillis = System.currentTimeMillis()
                 val bufferedAlert = pendingLockedBannerAlert
                 pendingLockedBannerAlert = null
+                val bufferedWidgetAction = pendingWidgetLaunchAction
+                pendingWidgetLaunchAction = null
                 _uiState.update {
                     it.copy(
                         appLockState = it.appLockState.copy(isLocked = false, failedAttempts = 0),
@@ -1567,6 +1755,9 @@ class AturDuitViewModel(
                         hasAutoPromptedBiometricForSession = false,
                         activeBannerAlert = bufferedAlert ?: it.activeBannerAlert
                     )
+                }
+                if (bufferedWidgetAction != null) {
+                    applyWidgetLaunchAction(bufferedWidgetAction)
                 }
             },
             onCancelled = {
@@ -1723,7 +1914,8 @@ class AturDuitViewModel(
             expenseCategories = state.expenseCategories,
             dailyNotes = state.dailyNotes,
             recurringTemplates = state.recurringTemplates,
-            dailyCashCloses = state.dailyCashCloses
+            dailyCashCloses = state.dailyCashCloses,
+            balanceTransfers = state.balanceTransfers
         )
     }
 
@@ -2950,7 +3142,8 @@ class AturDuitViewModel(
         private val appUpdateStorage: AppUpdateStorage = InMemoryAppUpdateStorage(),
         private val appUpdateChecker: AppUpdateChecker = GitHubAppUpdateChecker(),
         private val appUpdateDownloader: AppUpdateDownloader = NoOpAppUpdateDownloader(),
-        private val currentVersionProvider: () -> String = { BuildConfig.VERSION_NAME }
+        private val currentVersionProvider: () -> String = { BuildConfig.VERSION_NAME },
+        private val onSnapshotSynced: (AppDataSnapshot) -> Unit = {}
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -2966,7 +3159,8 @@ class AturDuitViewModel(
                     appUpdateStorage = appUpdateStorage,
                     appUpdateChecker = appUpdateChecker,
                     appUpdateDownloader = appUpdateDownloader,
-                    currentVersionProvider = currentVersionProvider
+                    currentVersionProvider = currentVersionProvider,
+                    onSnapshotSynced = onSnapshotSynced
                 ) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

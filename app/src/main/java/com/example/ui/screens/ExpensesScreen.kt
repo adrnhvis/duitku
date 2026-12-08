@@ -31,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -105,6 +106,7 @@ fun ExpensesScreen(
     ) -> String? = { _, _, _, _, _, _, _, _ -> null },
     onDeleteRecurringTemplate: (String) -> Unit = {},
     onRecordIncomeFromTemplate: (templateId: String, amount: Long, dateIso: String) -> String? = { _, _, _ -> null },
+    onConsumeQuickExpenseTrigger: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val sem = LocalSemanticColors.current
@@ -116,6 +118,15 @@ fun ExpensesScreen(
     var showTemplateEditor by remember { mutableStateOf(false) }
     var editingTemplate by remember { mutableStateOf<RecurringTemplate?>(null) }
     val todayIso = AllocationEngine.todayIso()
+
+    LaunchedEffect(uiState.quickExpenseTriggerToken) {
+        if (uiState.quickExpenseTriggerToken > 0L) {
+            editingRecord = null
+            prefillTemplate = null
+            showCreateSheet = true
+            onConsumeQuickExpenseTrigger()
+        }
+    }
 
     val availableMonths = remember(uiState.dailyExpenses, uiState.selectedExpenseMonthIso) {
         DailyExpenseEngine.availableMonths(uiState.dailyExpenses, uiState.selectedExpenseMonthIso)

@@ -297,6 +297,114 @@ object ReminderEngine {
             )
     }
 
+    fun extractNetPersonSummaries(
+        reminders: List<ReminderItem>
+    ): List<com.example.domain.model.PersonNetDebtSummary> {
+        val activeDebtItems = reminders.filter {
+            it.jenis.isDebtOrReceivable &&
+                it.status == ReminderStatus.BELUM &&
+                it.sisa > 0L &&
+                it.namaOrang.trim().isNotEmpty()
+        }
+        if (activeDebtItems.isEmpty()) return emptyList()
+
+        return activeDebtItems
+            .groupBy { it.namaOrang.trim().lowercase(Locale.getDefault()) }
+            .values
+            .map { group ->
+                val displayName = group.first().namaOrang.trim()
+                val receivables = group.filter { it.jenis == ReminderType.PIUTANG }
+                val debts = group.filter { it.jenis == ReminderType.HUTANG_SAYA }
+                val nearestDue = group
+                    .mapNotNull { it.tanggalJatuhTempo.takeIf(String::isNotBlank) }
+                    .minOrNull()
+                com.example.domain.model.PersonNetDebtSummary(
+                    personName = displayName,
+                    totalReceivableRemaining = receivables.sumOf { it.sisa },
+                    totalDebtRemaining = debts.sumOf { it.sisa },
+                    activeReceivableCount = receivables.size,
+                    activeDebtCount = debts.size,
+                    nearestDueDateIso = nearestDue
+                )
+            }
+            .sortedWith(
+                compareByDescending<com.example.domain.model.PersonNetDebtSummary> {
+                    kotlin.math.abs(it.netReceivableAmount)
+                }.thenBy { it.personName.lowercase(Locale.getDefault()) }
+            )
+    }
+
+    fun normalizeWhatsAppPhoneNumber(rawPhone: String): String? {
+        val digits = rawPhone.filter { it.isDigit() }
+        if (digits.length < 8) return null
+        return when {
+            digits.startsWith("0") -> "62" + digits.drop(1)
+            digits.startsWith("8") -> "62$digits"
+            else -> digits
+        }
+    }
+
+    fun buildWhatsAppDebtMessage(item: ReminderItem): String {
+        val name = item.namaOrang.trim().ifEmpty { "Kak" }
+        val totalFmt = AllocationEngine.formatRupiah(item.nominalTotal)
+        val paidFmt = AllocationEngine.formatRupiah(item.totalTerbayar)
+        val remainingFmt = AllocationEngine.formatRupiah(item.sisa)
+        val dueFmt = AllocationEngine.formatIndonesianDate(item.tanggalJatuhTempo)
+
+        return buildString {
+            if (item.jenis == ReminderType.PIUTANG) {
+                append("Halo $name, sekadar mengingatkan catatan piutang *${item.judul}*.\n")
+                append("• Total awal: $totalFmt\n")
+                if (item.totalTerbayar > 0L) {
+                    append("• Sudah dibayar: $paidFmt\n")
+                }
+                append("• Sisa tagihan: *$remainingFmt*\n")
+                append("• Jatuh tempo: $dueFmt\n\n")
+                append("Jika sudah transfer atau siap melunasi, kabari ya. Terima kasih 🙏")
+            } else {
+                append("Halo $name, konfirmasi catatan hutang saya untuk *${item.judul}*.\n")
+                append("• Total awal: $totalFmt\n")
+                if (item.totalTerbayar > 0L) {
+                    append("• Sudah dicicil: $paidFmt\n")
+                }
+                append("• Sisa yang perlu saya bayar: *$remainingFmt*\n")
+                append("• Jatuh tempo: $dueFmt\n\n")
+                append("Terima kasih atas pengertiannya 🙏")
+            }
+        }
+    }
+
+    fun buildPersonNetWhatsAppMessage(summary: com.example.domain.model.PersonNetDebtSummary): String {
+        val receivableFmt = AllocationEngine.formatRupiah(summary.totalReceivableRemaining)
+        val debtFmt = AllocationEngine.formatRupiah(summary.totalDebtRemaining)
+        val netAbsFmt = AllocationEngine.formatRupiah(kotlin.math.abs(summary.netReceivableAmount))
+        return buildString {
+            append("Halo ${summary.personName}, berikut rekap catatan hutang-piutang kita:\n")
+            if (summary.totalReceivableRemaining > 0L) {
+                append("• Piutang ke ${summary.personName}: $receivableFmt\n")
+            }
+            if (summary.totalDebtRemaining > 0L) {
+                append("• Hutang saya ke ${summary.personName}: $debtFmt\n")
+            }
+            when {
+                summary.netReceivableAmount > 0L -> {
+                    append("• Sisa tagihan bersih ke saya: *$netAbsFmt*\n")
+                    summary.nearestDueDateIso?.let {
+                        append("• Jatuh tempo terdekat: ${AllocationEngine.formatIndonesianDate(it)}\n")
+                    }
+                    append("\nMohon kabari jika sudah ada pembayaran ya. Terima kasih 🙏")
+                }
+                summary.netReceivableAmount < 0L -> {
+                    append("• Sisa hutang bersih saya: *$netAbsFmt*\n")
+                    append("\nSegera saya selesaikan sesuai jadwal. Terima kasih 🙏")
+                }
+                else -> {
+                    append("• Posisi bersih saat ini sudah *Imbang (Rp 0)*.\n")
+                }
+            }
+        }
+    }
+
     fun groupDebtsAndReceivables(
         reminders: List<ReminderItem>,
         type: ReminderType,
