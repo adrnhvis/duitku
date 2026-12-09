@@ -72,14 +72,20 @@ import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.ThemePreferenceStorage
 import com.example.update.AppUpdateChecker
 import com.example.update.AppUpdateConfig
+import com.example.update.AppUpdateConflictState
 import com.example.update.AppUpdateDownloadState
 import com.example.update.AppUpdateDownloader
+import com.example.update.AppUpdateInstallBus
+import com.example.update.AppUpdateInstallEvent
+import com.example.update.AppUpdateIntegrityVerifier
+import com.example.update.AppUpdatePersistenceHelper
 import com.example.update.AppUpdateStatus
 import com.example.update.AppUpdateStorage
 import com.example.update.GitHubAppUpdateChecker
 import com.example.update.InMemoryAppUpdateStorage
 import com.example.update.NoOpAppUpdateDownloader
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -92,6 +98,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class AppTab(val label: String) {
     Home("Beranda"),
@@ -247,6 +254,7 @@ data class AturDuitUiState(
     val appUpdateConfig: AppUpdateConfig = AppUpdateConfig(),
     val appUpdateStatus: AppUpdateStatus = AppUpdateStatus.Idle,
     val appUpdateDownloadState: AppUpdateDownloadState = AppUpdateDownloadState.Idle,
+    val appUpdateConflict: AppUpdateConflictState? = null,
     // v2.0: Pindah Saldo antar Pos, Kalender Arus Kas & Widget Shortcut
     val balanceTransfers: List<BalanceTransferRecord> = emptyList(),
     val selectedCalendarMonthIso: String = CashflowCalendarEngine.currentMonthIso(),
@@ -303,15 +311,34 @@ class AturDuitViewModel(
     private val appUpdateChecker: AppUpdateChecker = GitHubAppUpdateChecker(),
     private val appUpdateDownloader: AppUpdateDownloader = NoOpAppUpdateDownloader(),
     private val currentVersionProvider: () -> String = { BuildConfig.VERSION_NAME },
+    private val apkFileValidator: (path: String, expectedSizeBytes: Long) -> Boolean = { path, expectedSize ->
+        val file = File(path)
+        file.isFile && file.length() > 0L && (expectedSize <= 0L || file.length() == expectedSize)
+    },
+    private val apkSha256Computer: (path: String) -> String? = { path ->
+        AppUpdateIntegrityVerifier.computeFileSha256Hex(path)
+    },
     private val onSnapshotSynced: (AppDataSnapshot) -> Unit = {}
 ) : ViewModel() {
 
     private val initialLockState = appLockService.loadInitialState()
-    private val initialUpdateConfig = appUpdateStorage.loadConfig().let { cfg ->
+    private val initialUpdateConfigRaw = appUpdateStorage.loadConfig().let { cfg ->
         if (cfg.repoSlug == AppUpdateEngine.DEFAULT_REPO_SLUG) {
             cfg
         } else {
             cfg.copy(repoSlug = AppUpdateEngine.DEFAULT_REPO_SLUG)
+        }
+    }
+    private val initialRestoredUpdate = AppUpdatePersistenceHelper.resolveStartupState(
+        config = initialUpdateConfigRaw,
+        currentVersion = currentVersionProvider().ifBlank { "1.0" },
+        fileValidator = apkFileValidator
+    ).also { restored ->
+        if (restored.configChanged) {
+            restored.staleFilePathToDelete?.let { stalePath ->
+                runCatching { File(stalePath).delete() }
+            }
+            appUpdateStorage.saveConfig(restored.config)
         }
     }
 
@@ -328,7 +355,9 @@ class AturDuitViewModel(
             },
             themeMode = themePreferenceStorage.loadThemeMode(),
             aiConfig = aiConfigStorage.loadConfig(),
-            appUpdateConfig = initialUpdateConfig
+            appUpdateConfig = initialRestoredUpdate.config,
+            appUpdateStatus = initialRestoredUpdate.status,
+            appUpdateDownloadState = initialRestoredUpdate.downloadState
         )
     )
     val uiState: StateFlow<AturDuitUiState> = _uiState.asStateFlow()
@@ -368,6 +397,12 @@ class AturDuitViewModel(
     }
 
     init {
+        viewModelScope.launch {
+            AppUpdateInstallBus.events.collect { installEvent ->
+                handleAppUpdateInstallEvent(installEvent)
+            }
+        }
+
         viewModelScope.launch {
             repository.ensureInitialized()
             checkMissedRemindersOnStartup()
@@ -2906,7 +2941,13 @@ class AturDuitViewModel(
         val slug = AppUpdateEngine.DEFAULT_REPO_SLUG
         if (state.appUpdateStatus is AppUpdateStatus.Checking) return
 
-        _uiState.update { it.copy(appUpdateStatus = AppUpdateStatus.Checking) }
+        val previousStatus = state.appUpdateStatus
+        val hasCachedReadyApk = state.appUpdateDownloadState is AppUpdateDownloadState.ReadyToInstall &&
+            previousStatus is AppUpdateStatus.UpdateAvailable
+
+        if (!silent || !hasCachedReadyApk) {
+            _uiState.update { it.copy(appUpdateStatus = AppUpdateStatus.Checking) }
+        }
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             val result = appUpdateChecker.fetchLatestRelease(slug)
@@ -2914,34 +2955,52 @@ class AturDuitViewModel(
 
             result.fold(
                 onSuccess = { release ->
-                    val updatedCfg = _uiState.value.appUpdateConfig.copy(
+                    val baseCfg = _uiState.value.appUpdateConfig.copy(
                         repoSlug = slug,
                         lastCheckedMillis = now
                     )
-                    appUpdateStorage.saveConfig(updatedCfg)
                     val isNewer = AppUpdateEngine.isNewerVersion(release.tagName, currentVersion)
                     if (isNewer) {
                         val isDismissed = if (!silent) {
                             false
                         } else {
-                            updatedCfg.dismissedVersionTag.equals(release.tagName, ignoreCase = true)
-                        }
-                        val nextCfg = if (!silent && updatedCfg.dismissedVersionTag.isNotEmpty()) {
-                            updatedCfg.copy(dismissedVersionTag = "").also { appUpdateStorage.saveConfig(it) }
-                        } else {
-                            updatedCfg
+                            baseCfg.dismissedVersionTag.equals(release.tagName, ignoreCase = true)
                         }
                         val currentDl = _uiState.value.appUpdateDownloadState
-                        val nextDl = if (currentDl is AppUpdateDownloadState.ReadyToInstall &&
-                            currentDl.tagName.equals(release.tagName, ignoreCase = true) &&
-                            File(currentDl.filePath).exists()
+                        val matchingReady = AppUpdatePersistenceHelper.hasMatchingReadyApk(
+                            config = baseCfg,
+                            currentDownloadState = currentDl,
+                            targetTagName = release.tagName,
+                            fileValidator = apkFileValidator
+                        )
+                        val shouldKeepInFlight = currentDl is AppUpdateDownloadState.Downloading ||
+                            currentDl is AppUpdateDownloadState.VerifyingIntegrity ||
+                            currentDl is AppUpdateDownloadState.PreparingInstall
+
+                        val nextCfg = if (matchingReady == null &&
+                            !shouldKeepInFlight &&
+                            baseCfg.downloadedTagName.isNotBlank() &&
+                            !baseCfg.downloadedTagName.equals(release.tagName, ignoreCase = true)
                         ) {
-                            currentDl
-                        } else if (currentDl is AppUpdateDownloadState.Downloading) {
-                            currentDl
+                            deleteApkFileQuietly(baseCfg.downloadedFilePath)
+                            AppUpdatePersistenceHelper.clearDownloadedMetadata(baseCfg)
                         } else {
-                            AppUpdateDownloadState.Idle
+                            baseCfg
+                        }.let { cfg ->
+                            if (!silent && cfg.dismissedVersionTag.isNotEmpty()) {
+                                cfg.copy(dismissedVersionTag = "")
+                            } else {
+                                cfg
+                            }
                         }
+                        appUpdateStorage.saveConfig(nextCfg)
+
+                        val nextDl = when {
+                            matchingReady != null -> matchingReady
+                            shouldKeepInFlight -> currentDl
+                            else -> AppUpdateDownloadState.Idle
+                        }
+
                         _uiState.update {
                             it.copy(
                                 appUpdateConfig = nextCfg,
@@ -2955,20 +3014,28 @@ class AturDuitViewModel(
                             )
                         }
                         if (!silent) {
-                            emitMessage("Versi baru ${release.tagName} tersedia!")
+                            if (matchingReady != null) {
+                                emitMessage("Pembaruan ${release.tagName} sudah terunduh dan siap dipasang.")
+                            } else {
+                                emitMessage("Versi baru ${release.tagName} tersedia!")
+                            }
                         }
                     } else {
                         appUpdateDownloadJob?.cancel()
                         appUpdateDownloadJob = null
+                        deleteApkFileQuietly(baseCfg.downloadedFilePath)
+                        val cleanedCfg = AppUpdatePersistenceHelper.clearDownloadedMetadata(baseCfg)
+                        appUpdateStorage.saveConfig(cleanedCfg)
                         _uiState.update {
                             it.copy(
-                                appUpdateConfig = updatedCfg,
+                                appUpdateConfig = cleanedCfg,
                                 appUpdateStatus = AppUpdateStatus.UpToDate(
                                     currentVersion = currentVersion,
                                     latestTag = release.tagName,
                                     checkedAtMillis = now
                                 ),
-                                appUpdateDownloadState = AppUpdateDownloadState.Idle
+                                appUpdateDownloadState = AppUpdateDownloadState.Idle,
+                                appUpdateConflict = null
                             )
                         }
                         if (!silent) {
@@ -2979,11 +3046,16 @@ class AturDuitViewModel(
                 onFailure = { err ->
                     val msg = err.message ?: "Gagal memeriksa pembaruan."
                     _uiState.update {
+                        val currentDl = it.appUpdateDownloadState
+                        val keepCachedUpdate = silent &&
+                            previousStatus is AppUpdateStatus.UpdateAvailable &&
+                            (currentDl is AppUpdateDownloadState.ReadyToInstall ||
+                                currentDl is AppUpdateDownloadState.PreparingInstall)
                         it.copy(
-                            appUpdateStatus = if (silent) {
-                                AppUpdateStatus.Idle
-                            } else {
-                                AppUpdateStatus.Error(message = msg, checkedAtMillis = now)
+                            appUpdateStatus = when {
+                                keepCachedUpdate -> previousStatus
+                                silent -> AppUpdateStatus.Idle
+                                else -> AppUpdateStatus.Error(message = msg, checkedAtMillis = now)
                             }
                         )
                     }
@@ -3002,19 +3074,30 @@ class AturDuitViewModel(
         onUserInteraction()
         val status = _uiState.value.appUpdateStatus as? AppUpdateStatus.UpdateAvailable ?: return
         val release = status.release
-        val apkUrl = release.apkDownloadUrl?.takeIf { it.isNotBlank() }
-        if (apkUrl == null) {
-            onOpenBrowserFallback(release.htmlUrl)
+        val currentDl = _uiState.value.appUpdateDownloadState
+        if (currentDl is AppUpdateDownloadState.Downloading ||
+            currentDl is AppUpdateDownloadState.VerifyingIntegrity ||
+            currentDl is AppUpdateDownloadState.PreparingInstall
+        ) {
             return
         }
 
-        val currentDl = _uiState.value.appUpdateDownloadState
-        if (currentDl is AppUpdateDownloadState.Downloading) return
-        if (currentDl is AppUpdateDownloadState.ReadyToInstall &&
-            currentDl.tagName.equals(release.tagName, ignoreCase = true) &&
-            File(currentDl.filePath).exists()
-        ) {
-            onReadyToInstall(currentDl.filePath)
+        val matchingReady = AppUpdatePersistenceHelper.hasMatchingReadyApk(
+            config = _uiState.value.appUpdateConfig,
+            currentDownloadState = currentDl,
+            targetTagName = release.tagName,
+            fileValidator = apkFileValidator
+        )
+        if (matchingReady != null) {
+            _uiState.update { it.copy(appUpdateDownloadState = matchingReady) }
+            onReadyToInstall(matchingReady.filePath)
+            return
+        }
+
+        val apkUrl = release.apkDownloadUrl
+            ?.takeIf { it.isNotBlank() && !it.startsWith("cached://") }
+        if (apkUrl == null) {
+            onOpenBrowserFallback(release.htmlUrl)
             return
         }
 
@@ -3029,7 +3112,8 @@ class AturDuitViewModel(
                     fileName = targetFileName,
                     downloadedBytes = 0L,
                     totalBytes = release.apkSizeBytes
-                )
+                ),
+                appUpdateConflict = null
             )
         }
 
@@ -3059,10 +3143,58 @@ class AturDuitViewModel(
                 onSuccess = { path ->
                     _uiState.update {
                         it.copy(
+                            appUpdateDownloadState = AppUpdateDownloadState.VerifyingIntegrity(
+                                tagName = release.tagName,
+                                fileName = targetFileName
+                            )
+                        )
+                    }
+                    val computedSha256 = withContext(Dispatchers.IO) {
+                        apkSha256Computer(path)?.let { AppUpdateEngine.normalizeSha256Hex(it) }
+                    }
+                    val expectedSha256 = AppUpdateEngine.normalizeSha256Hex(release.apkSha256)
+                    if (expectedSha256 != null &&
+                        (computedSha256 == null || !computedSha256.equals(expectedSha256, ignoreCase = true))
+                    ) {
+                        deleteApkFileQuietly(path)
+                        val cleanedCfg = AppUpdatePersistenceHelper.clearDownloadedMetadata(_uiState.value.appUpdateConfig)
+                        appUpdateStorage.saveConfig(cleanedCfg)
+                        val errMsg = "Verifikasi SHA-256 gagal: berkas APK rusak atau tidak cocok dengan rilis resmi. Silakan unduh ulang."
+                        _uiState.update {
+                            it.copy(
+                                appUpdateConfig = cleanedCfg,
+                                appUpdateDownloadState = AppUpdateDownloadState.Error(errMsg)
+                            )
+                        }
+                        emitMessage(errMsg)
+                        return@fold
+                    }
+
+                    val verified = expectedSha256 != null && computedSha256 != null
+                    val actualSize = File(path)
+                        .takeIf { it.isFile }
+                        ?.length()
+                        ?.takeIf { it > 0L }
+                        ?: (release.apkSizeBytes ?: 0L)
+                    val updatedCfg = _uiState.value.appUpdateConfig.copy(
+                        downloadedTagName = release.tagName,
+                        downloadedFileName = targetFileName,
+                        downloadedFilePath = path,
+                        downloadedSizeBytes = actualSize,
+                        pendingInstallTagName = "",
+                        downloadedSha256 = computedSha256.orEmpty(),
+                        isSha256Verified = verified
+                    )
+                    appUpdateStorage.saveConfig(updatedCfg)
+                    _uiState.update {
+                        it.copy(
+                            appUpdateConfig = updatedCfg,
                             appUpdateDownloadState = AppUpdateDownloadState.ReadyToInstall(
                                 tagName = release.tagName,
                                 fileName = targetFileName,
-                                filePath = path
+                                filePath = path,
+                                sha256Hex = computedSha256.orEmpty(),
+                                isSha256Verified = verified
                             )
                         )
                     }
@@ -3092,15 +3224,226 @@ class AturDuitViewModel(
         onOpenBrowserFallback: (String) -> Unit
     ) {
         onUserInteraction()
-        val ready = _uiState.value.appUpdateDownloadState as? AppUpdateDownloadState.ReadyToInstall
-        if (ready != null && File(ready.filePath).exists()) {
+        val state = _uiState.value
+        val ready = when (val dl = state.appUpdateDownloadState) {
+            is AppUpdateDownloadState.ReadyToInstall -> dl.takeIf {
+                val expectedSize = if (state.appUpdateConfig.downloadedTagName.equals(it.tagName, ignoreCase = true)) {
+                    state.appUpdateConfig.downloadedSizeBytes
+                } else {
+                    0L
+                }
+                apkFileValidator(it.filePath, expectedSize)
+            }
+            else -> {
+                val targetTag = (state.appUpdateStatus as? AppUpdateStatus.UpdateAvailable)
+                    ?.release
+                    ?.tagName
+                    ?: state.appUpdateConfig.downloadedTagName
+                if (targetTag.isNotBlank()) {
+                    AppUpdatePersistenceHelper.hasMatchingReadyApk(
+                        config = state.appUpdateConfig,
+                        currentDownloadState = dl,
+                        targetTagName = targetTag,
+                        fileValidator = apkFileValidator
+                    )
+                } else {
+                    null
+                }
+            }
+        }
+        if (ready != null) {
+            _uiState.update { it.copy(appUpdateDownloadState = ready) }
             onReadyToInstall(ready.filePath)
         } else {
-            _uiState.update { it.copy(appUpdateDownloadState = AppUpdateDownloadState.Idle) }
+            deleteApkFileQuietly(state.appUpdateConfig.downloadedFilePath)
+            val cleaned = AppUpdatePersistenceHelper.clearDownloadedMetadata(state.appUpdateConfig)
+            appUpdateStorage.saveConfig(cleaned)
+            _uiState.update {
+                it.copy(
+                    appUpdateConfig = cleaned,
+                    appUpdateDownloadState = AppUpdateDownloadState.Idle
+                )
+            }
             startInAppUpdate(
                 onOpenBrowserFallback = onOpenBrowserFallback,
                 onReadyToInstall = onReadyToInstall
             )
+        }
+    }
+
+    fun markPendingInstallPermission(tagName: String) {
+        val resolvedTag = tagName.ifBlank { _uiState.value.appUpdateConfig.downloadedTagName }
+        val updatedCfg = _uiState.value.appUpdateConfig.copy(pendingInstallTagName = resolvedTag)
+        appUpdateStorage.saveConfig(updatedCfg)
+        _uiState.update { it.copy(appUpdateConfig = updatedCfg) }
+    }
+
+    fun clearPendingInstallPermission() {
+        if (_uiState.value.appUpdateConfig.pendingInstallTagName.isEmpty()) return
+        val updatedCfg = _uiState.value.appUpdateConfig.copy(pendingInstallTagName = "")
+        appUpdateStorage.saveConfig(updatedCfg)
+        _uiState.update { it.copy(appUpdateConfig = updatedCfg) }
+    }
+
+    fun consumePendingInstallIfReady(): String? {
+        val state = _uiState.value
+        val pendingTag = state.appUpdateConfig.pendingInstallTagName
+        if (pendingTag.isBlank()) return null
+
+        val cleanedCfg = state.appUpdateConfig.copy(pendingInstallTagName = "")
+        appUpdateStorage.saveConfig(cleanedCfg)
+        _uiState.update { it.copy(appUpdateConfig = cleanedCfg) }
+
+        val match = AppUpdatePersistenceHelper.hasMatchingReadyApk(
+            config = cleanedCfg,
+            currentDownloadState = state.appUpdateDownloadState,
+            targetTagName = pendingTag,
+            fileValidator = apkFileValidator
+        )
+        return match?.filePath
+    }
+
+    fun setUpdatePreparingInstall(tagName: String, fileName: String, filePath: String) {
+        _uiState.update { state ->
+            val currentReady = state.appUpdateDownloadState as? AppUpdateDownloadState.ReadyToInstall
+            val sha256Hex = currentReady?.sha256Hex?.takeIf { it.isNotBlank() }
+                ?: state.appUpdateConfig.downloadedSha256
+            val verified = currentReady?.isSha256Verified ?: state.appUpdateConfig.isSha256Verified
+            state.copy(
+                appUpdateDownloadState = AppUpdateDownloadState.PreparingInstall(
+                    tagName = tagName,
+                    fileName = fileName,
+                    filePath = filePath,
+                    sha256Hex = sha256Hex,
+                    isSha256Verified = verified
+                )
+            )
+        }
+    }
+
+    fun resetPreparingInstallToReady() {
+        _uiState.update { state ->
+            val dl = state.appUpdateDownloadState
+            if (dl is AppUpdateDownloadState.PreparingInstall) {
+                state.copy(
+                    appUpdateDownloadState = AppUpdateDownloadState.ReadyToInstall(
+                        tagName = dl.tagName,
+                        fileName = dl.fileName,
+                        filePath = dl.filePath,
+                        sha256Hex = dl.sha256Hex,
+                        isSha256Verified = dl.isSha256Verified
+                    )
+                )
+            } else {
+                state
+            }
+        }
+    }
+
+    fun clearDownloadedApkAndReset() {
+        onUserInteraction()
+        val cfg = _uiState.value.appUpdateConfig
+        val readyPath = (_uiState.value.appUpdateDownloadState as? AppUpdateDownloadState.ReadyToInstall)?.filePath
+        deleteApkFileQuietly(cfg.downloadedFilePath)
+        if (!readyPath.isNullOrBlank() && readyPath != cfg.downloadedFilePath) {
+            deleteApkFileQuietly(readyPath)
+        }
+        val cleaned = AppUpdatePersistenceHelper.clearDownloadedMetadata(cfg)
+        appUpdateStorage.saveConfig(cleaned)
+        _uiState.update {
+            it.copy(
+                appUpdateConfig = cleaned,
+                appUpdateDownloadState = AppUpdateDownloadState.Idle,
+                appUpdateConflict = null
+            )
+        }
+        emitMessage("Berkas APK tersimpan dihapus. Anda dapat mengunduh ulang kapan saja.")
+    }
+
+    fun reportUpdateArchiveError(message: String) {
+        val cfg = _uiState.value.appUpdateConfig
+        deleteApkFileQuietly(cfg.downloadedFilePath)
+        val cleaned = AppUpdatePersistenceHelper.clearDownloadedMetadata(cfg)
+        appUpdateStorage.saveConfig(cleaned)
+        _uiState.update {
+            it.copy(
+                appUpdateConfig = cleaned,
+                appUpdateDownloadState = AppUpdateDownloadState.Error(message),
+                appUpdateConflict = null
+            )
+        }
+        emitMessage(message)
+    }
+
+    fun showUpdateConflict(conflict: AppUpdateConflictState) {
+        resetPreparingInstallToReady()
+        _uiState.update { it.copy(appUpdateConflict = conflict) }
+    }
+
+    fun dismissUpdateConflict() {
+        _uiState.update { it.copy(appUpdateConflict = null) }
+    }
+
+    private fun handleAppUpdateInstallEvent(event: AppUpdateInstallEvent) {
+        when (event) {
+            AppUpdateInstallEvent.UserActionPrompted -> {
+                resetPreparingInstallToReady()
+            }
+            AppUpdateInstallEvent.Succeeded -> {
+                val cfg = _uiState.value.appUpdateConfig
+                deleteApkFileQuietly(cfg.downloadedFilePath)
+                val cleaned = AppUpdatePersistenceHelper.clearDownloadedMetadata(cfg)
+                appUpdateStorage.saveConfig(cleaned)
+                _uiState.update {
+                    it.copy(
+                        appUpdateConfig = cleaned,
+                        appUpdateDownloadState = AppUpdateDownloadState.Idle,
+                        appUpdateConflict = null
+                    )
+                }
+                emitMessage("Pembaruan berhasil dipasang.")
+            }
+            is AppUpdateInstallEvent.Conflict -> {
+                resetPreparingInstallToReady()
+                val state = _uiState.value
+                val ready = state.appUpdateDownloadState as? AppUpdateDownloadState.ReadyToInstall
+                val filePath = ready?.filePath ?: state.appUpdateConfig.downloadedFilePath
+                val fileName = ready?.fileName ?: state.appUpdateConfig.downloadedFileName
+                val tagName = ready?.tagName ?: state.appUpdateConfig.downloadedTagName
+                if (filePath.isNotBlank()) {
+                    _uiState.update {
+                        it.copy(
+                            appUpdateConflict = AppUpdateConflictState(
+                                tagName = tagName.ifBlank { "Rilis Baru" },
+                                fileName = fileName.ifBlank { "update.apk" },
+                                filePath = filePath,
+                                isSignatureMismatch = true,
+                                installedVersionName = currentVersionProvider().ifBlank { "1.0" },
+                                installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
+                                apkVersionName = AppUpdateEngine.stripVersionPrefix(tagName).ifBlank { "?" },
+                                apkVersionCode = 0L,
+                                reasonMessage = event.message
+                            )
+                        )
+                    }
+                } else {
+                    emitMessage(event.message)
+                }
+            }
+            AppUpdateInstallEvent.Aborted -> {
+                resetPreparingInstallToReady()
+                emitMessage("Pemasangan pembaruan dibatalkan.")
+            }
+            is AppUpdateInstallEvent.Failed -> {
+                resetPreparingInstallToReady()
+                emitMessage(event.message)
+            }
+        }
+    }
+
+    private fun deleteApkFileQuietly(path: String) {
+        if (path.isNotBlank()) {
+            runCatching { File(path).delete() }
         }
     }
 
@@ -3143,6 +3486,13 @@ class AturDuitViewModel(
         private val appUpdateChecker: AppUpdateChecker = GitHubAppUpdateChecker(),
         private val appUpdateDownloader: AppUpdateDownloader = NoOpAppUpdateDownloader(),
         private val currentVersionProvider: () -> String = { BuildConfig.VERSION_NAME },
+        private val apkFileValidator: (path: String, expectedSizeBytes: Long) -> Boolean = { path, expectedSize ->
+            val file = File(path)
+            file.isFile && file.length() > 0L && (expectedSize <= 0L || file.length() == expectedSize)
+        },
+        private val apkSha256Computer: (path: String) -> String? = { path ->
+            AppUpdateIntegrityVerifier.computeFileSha256Hex(path)
+        },
         private val onSnapshotSynced: (AppDataSnapshot) -> Unit = {}
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -3160,6 +3510,8 @@ class AturDuitViewModel(
                     appUpdateChecker = appUpdateChecker,
                     appUpdateDownloader = appUpdateDownloader,
                     currentVersionProvider = currentVersionProvider,
+                    apkFileValidator = apkFileValidator,
+                    apkSha256Computer = apkSha256Computer,
                     onSnapshotSynced = onSnapshotSynced
                 ) as T
             }

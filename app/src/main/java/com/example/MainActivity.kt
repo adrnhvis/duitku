@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -64,6 +63,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -80,6 +80,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -95,11 +96,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import java.io.File
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -158,6 +159,11 @@ import com.example.ui.viewmodel.SettingsSection
 import com.example.ui.viewmodel.UiMessageEvent
 import com.example.update.AndroidAppUpdateDownloader
 import com.example.update.AndroidAppUpdateStorage
+import com.example.update.AppUpdateArchiveCheckResult
+import com.example.update.AppUpdateConflictState
+import com.example.update.AppUpdateDownloadState
+import com.example.update.AppUpdateInstaller
+import com.example.update.AppUpdateStatus
 import com.example.update.GitHubAppUpdateChecker
 import com.example.widget.AturDuitWidgetProvider
 import com.example.widget.WidgetSnapshotCache
@@ -288,22 +294,93 @@ fun AturDuitApp(
     }
     var showExitDialog by remember { mutableStateOf(false) }
     var isExitingApp by remember { mutableStateOf(false) }
-    var pendingInstallApkPath by rememberSaveable { mutableStateOf<String?>(null) }
+    val coroutineScope = rememberCoroutineScope()
 
-    val triggerReadyApkInstall: (String) -> Unit = { apkPath ->
-        launchApkInstaller(
-            context = context,
-            filePath = apkPath,
-            onNeedInstallPermission = {
-                pendingInstallApkPath = apkPath
+    val triggerReadyApkInstall: (String, Boolean) -> Unit = { apkPath, forceProceed ->
+        val currentTag = (uiState.appUpdateDownloadState as? AppUpdateDownloadState.ReadyToInstall)?.tagName
+            ?: (uiState.appUpdateStatus as? AppUpdateStatus.UpdateAvailable)?.release?.tagName
+            ?: uiState.appUpdateConfig.downloadedTagName
+        val currentFileName = (uiState.appUpdateDownloadState as? AppUpdateDownloadState.ReadyToInstall)?.fileName
+            ?: uiState.appUpdateConfig.downloadedFileName.ifBlank { File(apkPath).name }
+
+        val file = File(apkPath)
+        if (!file.isFile || file.length() <= 0L) {
+            viewModel.reportUpdateArchiveError("Berkas APK pembaruan tidak ditemukan. Silakan unduh ulang.")
+        } else if (!AppUpdateInstaller.canRequestPackageInstalls(context)) {
+            viewModel.markPendingInstallPermission(currentTag)
+            val opened = AppUpdateInstaller.openUnknownSourcesSettings(context)
+            if (opened) {
                 viewModel.notifyMessage(
-                    "Aktifkan izin 'Pasang aplikasi tidak dikenal' lalu kembali ke aplikasi."
+                    "Aktifkan izin 'Dari sumber ini' lalu kembali ke aplikasi untuk melanjutkan pemasangan."
                 )
-            },
-            onError = { msg ->
-                viewModel.notifyMessage(msg)
+            } else {
+                viewModel.notifyMessage(
+                    "Buka Pengaturan HP dan izinkan pemasangan aplikasi tidak dikenal untuk Atur Duit Harian."
+                )
             }
-        )
+        } else {
+            val compatibility = if (forceProceed) {
+                AppUpdateArchiveCheckResult.Compatible
+            } else {
+                AppUpdateInstaller.inspectApkCompatibility(context, apkPath)
+            }
+            when (compatibility) {
+                is AppUpdateArchiveCheckResult.InvalidArchive -> {
+                    viewModel.reportUpdateArchiveError(compatibility.reason)
+                }
+                is AppUpdateArchiveCheckResult.SignatureMismatch -> {
+                    viewModel.showUpdateConflict(
+                        AppUpdateConflictState(
+                            tagName = currentTag.ifBlank { "v${compatibility.apkVersionName}" },
+                            fileName = currentFileName,
+                            filePath = apkPath,
+                            isSignatureMismatch = true,
+                            installedVersionName = compatibility.installedVersionName,
+                            installedVersionCode = compatibility.installedVersionCode,
+                            apkVersionName = compatibility.apkVersionName,
+                            apkVersionCode = compatibility.apkVersionCode,
+                            reasonMessage = "Tanda tangan digital APK baru berbeda dengan aplikasi yang terpasang (misalnya build debug vs rilis GitHub). Android melarang menimpa aplikasi jika sertifikatnya berbeda."
+                        )
+                    )
+                }
+                is AppUpdateArchiveCheckResult.VersionNotNewer -> {
+                    viewModel.showUpdateConflict(
+                        AppUpdateConflictState(
+                            tagName = currentTag.ifBlank { "v${compatibility.apkVersionName}" },
+                            fileName = currentFileName,
+                            filePath = apkPath,
+                            isSignatureMismatch = false,
+                            installedVersionName = compatibility.installedVersionName,
+                            installedVersionCode = compatibility.installedVersionCode,
+                            apkVersionName = compatibility.apkVersionName,
+                            apkVersionCode = compatibility.apkVersionCode,
+                            reasonMessage = "Nomor build APK rilis (${compatibility.apkVersionName} • Build ${compatibility.apkVersionCode}) tidak lebih baru dari versi yang terpasang (${compatibility.installedVersionName} • Build ${compatibility.installedVersionCode})."
+                        )
+                    )
+                }
+                AppUpdateArchiveCheckResult.Compatible -> {
+                    viewModel.clearPendingInstallPermission()
+                    viewModel.setUpdatePreparingInstall(
+                        tagName = currentTag,
+                        fileName = currentFileName,
+                        filePath = apkPath
+                    )
+                    coroutineScope.launch {
+                        val sessionResult = AppUpdateInstaller.startPackageInstallerSession(context, apkPath)
+                        if (sessionResult.isFailure) {
+                            viewModel.resetPreparingInstallToReady()
+                            val fallback = AppUpdateInstaller.launchFallbackActionViewInstaller(context, apkPath)
+                            if (fallback.isFailure) {
+                                viewModel.notifyMessage(
+                                    sessionResult.exceptionOrNull()?.message
+                                        ?: "Tidak dapat membuka pemasang APK sistem pada perangkat ini."
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     LaunchedEffect(showLaunchIntro, isReducedMotion) {
@@ -392,13 +469,11 @@ fun AturDuitApp(
                 Lifecycle.Event.ON_RESUME -> {
                     isActivityResumed = true
                     viewModel.refreshNotificationPermission()
-                    val pendingPath = pendingInstallApkPath
-                    if (pendingPath != null &&
-                        (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-                            context.packageManager.canRequestPackageInstalls())
-                    ) {
-                        pendingInstallApkPath = null
-                        triggerReadyApkInstall(pendingPath)
+                    if (AppUpdateInstaller.canRequestPackageInstalls(context)) {
+                        val resumePath = viewModel.consumePendingInstallIfReady()
+                        if (resumePath != null) {
+                            triggerReadyApkInstall(resumePath, false)
+                        }
                     }
                 }
                 Lifecycle.Event.ON_PAUSE -> {
@@ -494,6 +569,22 @@ fun AturDuitApp(
                 viewModel.notifyMessage("Gagal menyimpan file JSON.")
             }
         }
+    }
+
+    val activeConflict = uiState.appUpdateConflict
+    if (!uiState.appLockState.isLocked && activeConflict != null) {
+        AppUpdateConflictDialog(
+            conflict = activeConflict,
+            onExportBackup = {
+                exportJsonLauncher.launch("cadangan-atur-duit-${AllocationEngine.todayIso()}.json")
+            },
+            onForceInstall = {
+                val path = activeConflict.filePath
+                viewModel.dismissUpdateConflict()
+                triggerReadyApkInstall(path, true)
+            },
+            onDismiss = viewModel::dismissUpdateConflict
+        )
     }
 
     val exportCsvLauncher = rememberLauncherForActivityResult(
@@ -836,13 +927,17 @@ fun AturDuitApp(
                                                                 viewModel.notifyMessage(msg)
                                                             }
                                                         },
-                                                        onReadyToInstall = triggerReadyApkInstall
+                                                        onReadyToInstall = { path ->
+                                                            triggerReadyApkInstall(path, false)
+                                                        }
                                                     )
                                                 },
                                                 onCancelInAppUpdate = viewModel::cancelInAppUpdateDownload,
                                                 onInstallReadyUpdate = {
                                                     viewModel.installReadyAppUpdate(
-                                                        onReadyToInstall = triggerReadyApkInstall,
+                                                        onReadyToInstall = { path ->
+                                                            triggerReadyApkInstall(path, false)
+                                                        },
                                                         onOpenBrowserFallback = { url ->
                                                             openExternalUrl(context, url) { msg ->
                                                                 viewModel.notifyMessage(msg)
@@ -1043,13 +1138,17 @@ fun AturDuitApp(
                                                             viewModel.notifyMessage(msg)
                                                         }
                                                     },
-                                                    onReadyToInstall = triggerReadyApkInstall
+                                                    onReadyToInstall = { path ->
+                                                        triggerReadyApkInstall(path, false)
+                                                    }
                                                 )
                                             },
                                             onCancelInAppUpdate = viewModel::cancelInAppUpdateDownload,
                                             onInstallReadyUpdate = {
                                                 viewModel.installReadyAppUpdate(
-                                                    onReadyToInstall = triggerReadyApkInstall,
+                                                    onReadyToInstall = { path ->
+                                                        triggerReadyApkInstall(path, false)
+                                                    },
                                                     onOpenBrowserFallback = { url ->
                                                         openExternalUrl(context, url) { msg ->
                                                             viewModel.notifyMessage(msg)
@@ -1057,6 +1156,7 @@ fun AturDuitApp(
                                                     }
                                                 )
                                             },
+                                            onClearDownloadedUpdate = viewModel::clearDownloadedApkAndReset,
                                             onOpenUpdateDownload = { url ->
                                                 openExternalUrl(context, url) { msg ->
                                                     viewModel.notifyMessage(msg)
@@ -1330,6 +1430,100 @@ private fun MissedRemindersDialog(
     )
 }
 
+@Composable
+private fun AppUpdateConflictDialog(
+    conflict: AppUpdateConflictState,
+    onExportBackup: () -> Unit,
+    onForceInstall: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sem = LocalSemanticColors.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = if (conflict.isSignatureMismatch) {
+                    "Paket Bentrok Tanda Tangan"
+                } else {
+                    "Versi Pembaruan Bentrok"
+                }
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = conflict.reasonMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = sem.dangerContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Terpasang: v${conflict.installedVersionName} (Build ${conflict.installedVersionCode})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = sem.onDangerContainer
+                        )
+                        if (conflict.apkVersionCode > 0L) {
+                            Text(
+                                text = "APK Rilis (${conflict.tagName}): v${conflict.apkVersionName} (Build ${conflict.apkVersionCode})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = sem.onDangerContainer
+                            )
+                        } else {
+                            Text(
+                                text = "APK Rilis: ${conflict.tagName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = sem.onDangerContainer
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "Agar data aman sebelum menghapus aplikasi lama lalu memasang APK baru, ekspor cadangan JSON terlebih dahulu.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = sem.mutedText
+                )
+                OutlinedButton(
+                    onClick = onForceInstall,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("update_conflict_force_install_button")
+                ) {
+                    Text("Tetap Coba Pasang")
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onExportBackup,
+                modifier = Modifier.testTag("update_conflict_export_json_button")
+            ) {
+                Text("Ekspor Cadangan JSON")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("update_conflict_dismiss_button")
+            ) {
+                Text("Tutup")
+            }
+        }
+    )
+}
+
 private fun openExternalUrl(
     context: Context,
     url: String,
@@ -1349,49 +1543,5 @@ private fun openExternalUrl(
         context.startActivity(intent)
     }.onFailure {
         onError("Tidak ada browser yang tersedia untuk membuka tautan pembaruan.")
-    }
-}
-
-private fun launchApkInstaller(
-    context: Context,
-    filePath: String,
-    onNeedInstallPermission: () -> Unit,
-    onError: (String) -> Unit
-) {
-    val apkFile = File(filePath)
-    if (!apkFile.exists() || apkFile.length() <= 0L) {
-        onError("File APK pembaruan tidak ditemukan. Silakan unduh ulang.")
-        return
-    }
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-        !context.packageManager.canRequestPackageInstalls()
-    ) {
-        onNeedInstallPermission()
-        runCatching {
-            val settingsIntent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                "package:${context.packageName}".toUri()
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(settingsIntent)
-        }.onFailure {
-            onError("Buka Pengaturan HP dan izinkan pemasangan aplikasi tidak dikenal untuk Atur Duit Harian.")
-        }
-        return
-    }
-    runCatching {
-        val apkUri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            apkFile
-        )
-        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(apkUri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(installIntent)
-    }.onFailure {
-        onError("Tidak dapat membuka pemasang APK sistem pada perangkat ini.")
     }
 }

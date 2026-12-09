@@ -103,7 +103,7 @@ jobs:
           )
 
           echo "Release package created:"
-          ls -lh "dist/$ZIP_NAME"
+          ls -lh dist/
 
       - name: Publish GitHub Release v2.0.0
         uses: softprops/action-gh-release@v2
@@ -133,13 +133,15 @@ jobs:
 
             ### Cara Instalasi
 
-            1. Unduh Atur-Duit-Harian-v2.0.0.zip pada bagian Assets.
-            2. Ekstrak file ZIP.
-            3. Instal file APK di perangkat Android.
-            4. Jika diminta, izinkan pemasangan aplikasi dari sumber yang tidak dikenal.
+            1. **Pembaruan otomatis di aplikasi**: Buka Pengaturan > Pembaruan Aplikasi lalu ketuk **Update Sekarang** (aplikasi akan mengunduh APK langsung dan memverifikasi integritasnya dengan `SHA256SUMS.txt`).
+            2. **Instalasi manual**: Unduh `Atur-Duit-Harian-v2.0.0.apk` (atau `Atur-Duit-Harian-v2.0.0.zip` yang berisi APK beserta `SHA256SUMS.txt`) pada bagian Assets, lalu pasang di perangkat Android.
+            3. Jika diminta, izinkan pemasangan aplikasi dari sumber yang tidak dikenal.
 
             **Catatan:** Cadangkan data aplikasi sebelum memperbarui versi, terutama jika kamu menyimpan data penting secara lokal.
-          files: dist/Atur-Duit-Harian-v2.0.0.zip
+          files: |
+            dist/Atur-Duit-Harian-v2.0.0.apk
+            dist/SHA256SUMS.txt
+            dist/Atur-Duit-Harian-v2.0.0.zip
           fail_on_unmatched_files: true
           draft: false
           prerelease: false

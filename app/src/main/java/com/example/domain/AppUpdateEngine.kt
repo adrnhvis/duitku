@@ -10,7 +10,9 @@ data class GitHubReleaseInfo(
     val apkFileName: String?,
     val publishedAt: String = "",
     val isPreRelease: Boolean = false,
-    val apkSizeBytes: Long? = null
+    val apkSizeBytes: Long? = null,
+    val apkSha256: String? = null,
+    val checksumAssetUrl: String? = null
 ) {
     val preferredDownloadUrl: String
         get() = apkDownloadUrl?.takeIf { it.isNotBlank() } ?: htmlUrl
@@ -109,19 +111,23 @@ object AppUpdateEngine {
         var apkUrl: String? = null
         var apkName: String? = null
         var apkSize: Long? = null
+        var apkDigestSha256: String? = null
+        var checksumAssetUrl: String? = null
         val assets = root["assets"] as? List<*>
         if (assets != null) {
             for (entry in assets) {
                 val asset = entry as? Map<*, *> ?: continue
                 val name = (asset["name"] as? String)?.trim().orEmpty()
                 val downloadUrl = (asset["browser_download_url"] as? String)?.trim().orEmpty()
-                if (name.endsWith(".apk", ignoreCase = true) &&
-                    downloadUrl.startsWith("https://", ignoreCase = true)
-                ) {
+                if (!downloadUrl.startsWith("https://", ignoreCase = true)) continue
+
+                if (apkUrl == null && name.endsWith(".apk", ignoreCase = true)) {
                     apkUrl = downloadUrl
                     apkName = name
                     apkSize = (asset["size"] as? Number)?.toLong()?.takeIf { it > 0L }
-                    break
+                    apkDigestSha256 = normalizeSha256Hex(asset["digest"] as? String)
+                } else if (checksumAssetUrl == null && isSha256ChecksumFileName(name)) {
+                    checksumAssetUrl = downloadUrl
                 }
             }
         }
@@ -136,8 +142,81 @@ object AppUpdateEngine {
             apkFileName = apkName,
             publishedAt = publishedAt,
             isPreRelease = isPreRelease,
-            apkSizeBytes = apkSize
+            apkSizeBytes = apkSize,
+            apkSha256 = apkDigestSha256,
+            checksumAssetUrl = checksumAssetUrl
         )
+    }
+
+    private fun isSha256ChecksumFileName(name: String): Boolean {
+        val lower = name.trim().lowercase()
+        return lower == "sha256sums.txt" ||
+            lower == "sha256sums" ||
+            (lower.contains("sha256") && lower.endsWith(".txt"))
+    }
+
+    private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
+
+    /**
+     * Menormalkan nilai hash SHA-256 (misal `sha256:ABCD...` atau hex 64 karakter)
+     * menjadi huruf kecil 64 karakter. Mengembalikan null jika format tidak valid.
+     */
+    fun normalizeSha256Hex(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = raw.trim()
+            .removePrefix("sha256:")
+            .removePrefix("SHA256:")
+            .trim()
+            .lowercase()
+        return cleaned.takeIf { SHA256_HEX_REGEX.matches(it) }
+    }
+
+    /**
+     * Mem-parse isi file `SHA256SUMS.txt` keluaran `sha256sum` dan mengambil hash SHA-256
+     * untuk nama berkas target (atau baris `.apk` / satu-satunya entri valid jika target null).
+     */
+    fun parseSha256SumsText(content: String, targetFileName: String? = null): String? {
+        if (content.isBlank()) return null
+        val target = targetFileName?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        var apkFallbackHash: String? = null
+        var firstValidHash: String? = null
+        var validLineCount = 0
+
+        for (rawLine in content.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+
+            val parts = line.split(Regex("\\s+"), limit = 2)
+            val hash = normalizeSha256Hex(parts.getOrNull(0)) ?: continue
+            val rawName = parts.getOrNull(1)
+                ?.trim()
+                ?.removePrefix("*")
+                ?.substringAfterLast('/')
+                ?.substringAfterLast('\\')
+                ?.lowercase()
+                .orEmpty()
+
+            validLineCount++
+            if (firstValidHash == null) firstValidHash = hash
+            if (apkFallbackHash == null && rawName.endsWith(".apk")) {
+                apkFallbackHash = hash
+            }
+            if (target != null && rawName == target) {
+                return hash
+            }
+        }
+
+        return when {
+            apkFallbackHash != null && target == null -> apkFallbackHash
+            apkFallbackHash != null -> apkFallbackHash
+            validLineCount == 1 -> firstValidHash
+            else -> null
+        }
+    }
+
+    fun formatShortSha256(sha256Hex: String?): String {
+        val clean = normalizeSha256Hex(sha256Hex) ?: return ""
+        return "${clean.take(8)}…${clean.takeLast(6)}"
     }
 
     fun formatBytesReadable(bytes: Long): String {

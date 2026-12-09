@@ -146,6 +146,7 @@ fun SettingsScreen(
     onStartInAppUpdate: () -> Unit = {},
     onCancelInAppUpdate: () -> Unit = {},
     onInstallReadyUpdate: () -> Unit = {},
+    onClearDownloadedUpdate: () -> Unit = {},
     onOpenUpdateDownload: (String) -> Unit = {},
     onResetAllData: () -> Unit,
     onRunBuiltInTests: () -> Unit,
@@ -769,6 +770,18 @@ fun SettingsScreen(
                                     isSuccess = false
                                 )
                             }
+                            downloadState is AppUpdateDownloadState.VerifyingIntegrity -> {
+                                StatusPillBadge(
+                                    text = "Verifikasi",
+                                    isSuccess = false
+                                )
+                            }
+                            downloadState is AppUpdateDownloadState.PreparingInstall -> {
+                                StatusPillBadge(
+                                    text = "Menyiapkan",
+                                    isSuccess = false
+                                )
+                            }
                             downloadState is AppUpdateDownloadState.ReadyToInstall -> {
                                 StatusPillBadge(
                                     text = "Siap Pasang",
@@ -865,7 +878,9 @@ fun SettingsScreen(
                     Button(
                         onClick = onCheckForAppUpdate,
                         enabled = updateStatus !is AppUpdateStatus.Checking &&
-                            downloadState !is AppUpdateDownloadState.Downloading,
+                            downloadState !is AppUpdateDownloadState.Downloading &&
+                            downloadState !is AppUpdateDownloadState.VerifyingIntegrity &&
+                            downloadState !is AppUpdateDownloadState.PreparingInstall,
                         shape = MaterialTheme.shapes.small,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1035,14 +1050,51 @@ fun SettingsScreen(
                                                 }
                                             }
 
+                                            is AppUpdateDownloadState.VerifyingIntegrity -> {
+                                                Button(
+                                                    onClick = {},
+                                                    enabled = false,
+                                                    shape = MaterialTheme.shapes.small,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("settings_update_verifying_button")
+                                                ) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(18.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = MaterialTheme.colorScheme.onPrimary
+                                                    )
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text("Memverifikasi integritas SHA-256...")
+                                                }
+                                            }
+
                                             is AppUpdateDownloadState.ReadyToInstall -> {
                                                 Column(modifier = Modifier.fillMaxWidth()) {
                                                     AlertBanner(tone = BannerTone.Success) {
-                                                        Text(
-                                                            text = "APK ${dlState.tagName} selesai diunduh dan siap dipasang.",
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            fontWeight = FontWeight.Medium
-                                                        )
+                                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                            Text(
+                                                                text = if (dlState.isSha256Verified) {
+                                                                    "APK ${dlState.tagName} terverifikasi SHA-256 dan siap dipasang."
+                                                                } else {
+                                                                    "APK ${dlState.tagName} selesai diunduh dan siap dipasang."
+                                                                },
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                fontWeight = FontWeight.Medium
+                                                            )
+                                                            val shortHash = AppUpdateEngine.formatShortSha256(dlState.sha256Hex)
+                                                            if (shortHash.isNotBlank()) {
+                                                                Text(
+                                                                    text = if (dlState.isSha256Verified) {
+                                                                        "SHA-256 cocok: $shortHash"
+                                                                    } else {
+                                                                        "SHA-256 lokal: $shortHash (rilis tanpa checksum)"
+                                                                    },
+                                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono)
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                                     Spacer(modifier = Modifier.height(10.dp))
                                                     Button(
@@ -1061,6 +1113,43 @@ fun SettingsScreen(
                                                         Spacer(modifier = Modifier.width(8.dp))
                                                         Text("Pasang Pembaruan")
                                                     }
+                                                    Spacer(modifier = Modifier.height(8.dp))
+                                                    OutlinedButton(
+                                                        onClick = onClearDownloadedUpdate,
+                                                        shape = MaterialTheme.shapes.small,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("clear_downloaded_apk_button")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Close,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                        Text("Hapus Berkas Unduhan")
+                                                    }
+                                                }
+                                            }
+
+                                            is AppUpdateDownloadState.PreparingInstall -> {
+                                                Button(
+                                                    onClick = {},
+                                                    enabled = false,
+                                                    shape = MaterialTheme.shapes.small,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("settings_update_preparing_button")
+                                                ) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(18.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = MaterialTheme.colorScheme.onPrimary
+                                                    )
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text("Menyiapkan pemasang...")
                                                 }
                                             }
 

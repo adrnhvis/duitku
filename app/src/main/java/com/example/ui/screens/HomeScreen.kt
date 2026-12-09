@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -287,7 +288,10 @@ fun HomeScreen(
                                     color = sem.mutedText
                                 )
                             }
-                            if (downloadState !is AppUpdateDownloadState.Downloading) {
+                            if (downloadState !is AppUpdateDownloadState.Downloading &&
+                                downloadState !is AppUpdateDownloadState.VerifyingIntegrity &&
+                                downloadState !is AppUpdateDownloadState.PreparingInstall
+                            ) {
                                 TextButton(
                                     onClick = onDismissUpdateBanner,
                                     modifier = Modifier
@@ -378,30 +382,82 @@ fun HomeScreen(
                                 }
                             }
 
-                            is AppUpdateDownloadState.ReadyToInstall -> {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                            is AppUpdateDownloadState.VerifyingIntegrity -> {
+                                Button(
+                                    onClick = {},
+                                    enabled = false,
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("home_update_verifying_button")
                                 ) {
-                                    Button(
-                                        onClick = onInstallReadyUpdate,
-                                        shape = MaterialTheme.shapes.small,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                            .testTag("home_update_install_button")
-                                    ) {
-                                        Text("Pasang Sekarang")
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Memverifikasi SHA-256...")
+                                }
+                            }
+
+                            is AppUpdateDownloadState.ReadyToInstall -> {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (downloadState.isSha256Verified) {
+                                        Text(
+                                            text = "Terverifikasi SHA-256 (${com.example.domain.AppUpdateEngine.formatShortSha256(downloadState.sha256Hex)})",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                            color = sem.success
+                                        )
                                     }
-                                    TextButton(
-                                        onClick = onOpenUpdateSettings,
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("home_update_details_button")
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text("Detail")
+                                        Button(
+                                            onClick = onInstallReadyUpdate,
+                                            shape = MaterialTheme.shapes.small,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("home_update_install_button")
+                                        ) {
+                                            Text("Pasang Sekarang")
+                                        }
+                                        TextButton(
+                                            onClick = onOpenUpdateSettings,
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("home_update_details_button")
+                                        ) {
+                                            Text("Detail")
+                                        }
                                     }
+                                }
+                            }
+
+                            is AppUpdateDownloadState.PreparingInstall -> {
+                                Button(
+                                    onClick = {},
+                                    enabled = false,
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("home_update_preparing_button")
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Menyiapkan pemasang...")
                                 }
                             }
 
