@@ -13,6 +13,8 @@ import com.example.R
 import com.example.data.local.AppDatabase
 import com.example.data.repository.AturDuitRepository
 import com.example.domain.AllocationEngine
+import com.example.domain.model.ReminderStatus
+import com.example.notification.BackgroundReminderProcessor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,7 +38,9 @@ data class ResolvedWidgetPalette(
 object AturDuitWidgetSupport {
     const val ACTION_REFRESH = "com.example.widget.ACTION_REFRESH"
     const val ACTION_TOGGLE_PRIVACY = "com.example.widget.ACTION_TOGGLE_PRIVACY"
+    const val ACTION_TOGGLE_TASK_DONE = "com.example.widget.ACTION_TOGGLE_TASK_DONE"
     const val EXTRA_WIDGET_ACTION = "extra_widget_action"
+    const val EXTRA_TASK_ID = "extra_task_id"
 
     const val LAUNCH_HOME = "open_home"
     const val LAUNCH_QUICK_INCOME = "quick_income"
@@ -45,6 +49,8 @@ object AturDuitWidgetSupport {
     const val LAUNCH_POSITIONS = "open_positions"
     const val LAUNCH_REMINDERS = "open_reminders"
     const val LAUNCH_DEBTS = "open_debts"
+    const val LAUNCH_NOTES = "open_notes"
+    const val LAUNCH_QUICK_NOTE = "quick_note"
 
     fun resolvePalette(context: Context, themeMode: WidgetThemeMode): ResolvedWidgetPalette {
         return when (themeMode) {
@@ -120,6 +126,24 @@ object AturDuitWidgetSupport {
             )
         )
 
+        applyRefreshButton(
+            views = views,
+            refreshBtnId = refreshBtnId,
+            palette = palette,
+            providerClass = providerClass,
+            context = context,
+            refreshRequestCode = refreshRequestCode
+        )
+    }
+
+    fun applyRefreshButton(
+        views: RemoteViews,
+        refreshBtnId: Int,
+        palette: ResolvedWidgetPalette,
+        providerClass: Class<out AppWidgetProvider>,
+        context: Context,
+        refreshRequestCode: Int
+    ) {
         views.setInt(refreshBtnId, "setBackgroundResource", palette.pillBgRes)
         views.setInt(refreshBtnId, "setColorFilter", palette.textSecondary)
         views.setOnClickPendingIntent(
@@ -169,6 +193,23 @@ object AturDuitWidgetSupport {
         )
     }
 
+    fun buildTaskTogglePendingIntent(
+        context: Context,
+        taskId: String,
+        requestCode: Int
+    ): PendingIntent {
+        val intent = Intent(context, AturDuitTasksWidgetProvider::class.java).apply {
+            action = ACTION_TOGGLE_TASK_DONE
+            putExtra(EXTRA_TASK_ID, taskId)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     fun handleOnUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,
@@ -181,7 +222,11 @@ object AturDuitWidgetSupport {
         renderBlock(appContext, appWidgetManager, appWidgetIds)
 
         val cached = WidgetSnapshotCache.readCachedDisplay(appContext)
-        if (!cached.hasData || !cached.hasRemindersData || cached.todayDateIso != AllocationEngine.todayIso()) {
+        if (!cached.hasData ||
+            !cached.hasRemindersData ||
+            !cached.hasNotesData ||
+            cached.todayDateIso != AllocationEngine.todayIso()
+        ) {
             refreshAllFromDatabaseAsync(appContext, receiver)
         }
     }
@@ -195,6 +240,39 @@ object AturDuitWidgetSupport {
         when (intent.action) {
             ACTION_REFRESH -> refreshAllFromDatabaseAsync(appContext, receiver)
             ACTION_TOGGLE_PRIVACY -> WidgetSnapshotCache.toggleBalanceHidden(appContext)
+            ACTION_TOGGLE_TASK_DONE -> {
+                val taskId = intent.getStringExtra(EXTRA_TASK_ID)?.trim().orEmpty()
+                if (taskId.isNotEmpty()) {
+                    toggleTaskDoneAsync(appContext, taskId, receiver)
+                }
+            }
+        }
+    }
+
+    private fun toggleTaskDoneAsync(
+        context: Context,
+        taskId: String,
+        receiver: BroadcastReceiver
+    ) {
+        val appContext = context.applicationContext
+        val pendingResult = receiver.goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                val repo = AturDuitRepository(AppDatabase.getInstance(appContext))
+                val current = repo.getRemindersOnce().firstOrNull { it.id == taskId }
+                if (current != null && current.status == ReminderStatus.BELUM) {
+                    repo.toggleReminderStatus(taskId)
+                    BackgroundReminderProcessor.processDueAndScheduleNext(appContext)
+                } else {
+                    val reminders = repo.getRemindersOnce()
+                    WidgetSnapshotCache.saveReminders(appContext, reminders)
+                    WidgetSnapshotCache.notifyAllWidgets(appContext)
+                }
+            } catch (_: Exception) {
+                WidgetSnapshotCache.notifyAllWidgets(appContext)
+            } finally {
+                pendingResult.finish()
+            }
         }
     }
 
@@ -209,8 +287,10 @@ object AturDuitWidgetSupport {
                 val repo = AturDuitRepository(AppDatabase.getInstance(appContext))
                 val snapshot = repo.getSnapshotOnce()
                 val reminders = repo.getRemindersOnce()
+                val notes = repo.getDailyNotesOnce()
                 WidgetSnapshotCache.saveSnapshot(appContext, snapshot)
                 WidgetSnapshotCache.saveReminders(appContext, reminders)
+                WidgetSnapshotCache.saveNotes(appContext, notes)
                 WidgetSnapshotCache.notifyAllWidgets(appContext)
             } catch (_: Exception) {
                 WidgetSnapshotCache.notifyAllWidgets(appContext)

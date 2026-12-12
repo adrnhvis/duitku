@@ -251,6 +251,9 @@ class MainActivity : ComponentActivity() {
                     onRemindersSynced = { reminders ->
                         WidgetSnapshotCache.saveAndNotifyReminders(applicationContext, reminders)
                     },
+                    onNotesSynced = { notes ->
+                        WidgetSnapshotCache.saveAndNotifyNotes(applicationContext, notes)
+                    },
                     widgetCoordinator = widgetCoordinator
                 )
             )
@@ -1155,7 +1158,8 @@ fun AturDuitApp(
                                             onTogglePin = viewModel::toggleDailyNotePin,
                                             onToggleChecklistItem = viewModel::toggleDailyNoteChecklistItem,
                                             onDeleteNote = viewModel::deleteDailyNote,
-                                            onSendNoteToAi = viewModel::sendNoteToQuickExpenseAi
+                                            onSendNoteToAi = viewModel::sendNoteToQuickExpenseAi,
+                                            onConsumeQuickNoteTrigger = viewModel::consumeQuickNoteTrigger
                                         )
 
                                         AppDestination.GlobalSearch -> GlobalSearchScreen(

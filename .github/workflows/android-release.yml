@@ -207,6 +207,9 @@ jobs:
           ${CHANGELOG_TEXT}
 
           ### Sorotan Pembaruan
+          - **Widget Tugas & Deadline (4×2)**: Pantau tugas dan deadline aktif terdekat lengkap dengan tombol centang selesai langsung dari layar utama serta penjadwalan ulang otomatis untuk tugas berulang.
+          - **Widget Catatan & Notepad (4×2)**: Tampilkan catatan yang disematkan dan catatan terbaru secara ringkas lengkap dengan tombol **+ Catatan** untuk langsung menulis catatan baru.
+          - **Tarik ke Bawah untuk Muat Ulang (Pull-to-Refresh)**: Tarik ke bawah di layar mana saja (termasuk Catatan dan Hutang-Piutang) untuk menyegarkan data, alarm pengingat, widget, dan cek pembaruan secara instan.
           - **Pembaruan In-App Kompatibel (Release & Debug)**: Rilis menyertakan APK Release (tanda tangan produksi) dan APK Debug (kompatibel dengan build Debug/AI Studio) sehingga pembaruan dari dalam aplikasi otomatis memilih tanda tangan yang cocok.
           - **Alarm Pengingat Tepat Waktu**: Pengingat hutang, piutang, tagihan, dan tugas dikirim tepat waktu di latar belakang dan aktif kembali setelah HP restart.
           - **Jenis Pengeluaran Fleksibel**: Label *Pribadi* & *Jualan* dapat diubah, serta mendukung penambahan dan pengelolaan jenis pengeluaran kustom.

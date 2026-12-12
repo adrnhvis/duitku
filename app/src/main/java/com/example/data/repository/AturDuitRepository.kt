@@ -192,6 +192,9 @@ class AturDuitRepository(
     suspend fun getRemindersOnce(): List<ReminderItem> =
         dao.getRemindersOnce().map { it.toDomain() }
 
+    suspend fun getDailyNotesOnce(): List<DailyNote> =
+        dao.getDailyNotesOnce().map { it.toDomain() }
+
     suspend fun updateLastReminderCheckMillis(millis: Long) {
         dao.updateLastReminderCheckMillis(millis)
     }

@@ -76,6 +76,8 @@ object AturDuitWidgetPinHelper {
             WidgetVariant.COMPACT -> AturDuitCompactWidgetProvider::class.java
             WidgetVariant.POSITIONS -> AturDuitPositionsWidgetProvider::class.java
             WidgetVariant.REMINDERS -> AturDuitRemindersWidgetProvider::class.java
+            WidgetVariant.TASKS -> AturDuitTasksWidgetProvider::class.java
+            WidgetVariant.NOTES -> AturDuitNotesWidgetProvider::class.java
         }
         return ComponentName(context, clazz)
     }

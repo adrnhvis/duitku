@@ -40,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,6 +83,7 @@ fun DailyNotesScreen(
     onToggleChecklistItem: (noteId: String, itemId: String) -> Unit,
     onDeleteNote: (String) -> Unit,
     onSendNoteToAi: (DailyNote) -> Unit,
+    onConsumeQuickNoteTrigger: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val sem = LocalSemanticColors.current
@@ -89,6 +91,14 @@ fun DailyNotesScreen(
     var showEditor by remember { mutableStateOf(false) }
     var editingNote by remember { mutableStateOf<DailyNote?>(null) }
     var pendingDeleteNote by remember { mutableStateOf<DailyNote?>(null) }
+
+    LaunchedEffect(uiState.quickNoteTriggerToken) {
+        if (uiState.quickNoteTriggerToken > 0L) {
+            editingNote = null
+            showEditor = true
+            onConsumeQuickNoteTrigger()
+        }
+    }
 
     val filteredNotes = remember(
         uiState.dailyNotes,

@@ -277,6 +277,7 @@ data class AturDuitUiState(
     val selectedCalendarMonthIso: String = CashflowCalendarEngine.currentMonthIso(),
     val selectedCalendarDateIso: String = AllocationEngine.todayIso(),
     val quickExpenseTriggerToken: Long = 0L,
+    val quickNoteTriggerToken: Long = 0L,
     val widgetSettings: WidgetSettingsUiState = WidgetSettingsUiState(),
     // Penanda transaksi mutasi data sedang berjalan (mencegah eksekusi ganda)
     val isProcessingTransaction: Boolean = false
@@ -339,6 +340,7 @@ class AturDuitViewModel(
     },
     private val onSnapshotSynced: (AppDataSnapshot) -> Unit = {},
     private val onRemindersSynced: (List<ReminderItem>) -> Unit = {},
+    private val onNotesSynced: (List<DailyNote>) -> Unit = {},
     private val widgetCoordinator: WidgetPlatformCoordinator = NoOpWidgetPlatformCoordinator(),
     private val minRefreshDurationMillis: Long = 280L
 ) : ViewModel() {
@@ -563,6 +565,7 @@ class AturDuitViewModel(
                 _uiState.update { state ->
                     state.copy(dailyNotes = notes)
                 }
+                onNotesSynced(notes)
             }
         }
 
@@ -681,6 +684,7 @@ class AturDuitViewModel(
                     syncWidgets = { snapshot, reminders ->
                         onSnapshotSynced(snapshot)
                         onRemindersSynced(reminders)
+                        onNotesSynced(_uiState.value.dailyNotes)
                         widgetCoordinator.refreshAllWidgets()
                         refreshWidgetSettings()
                     },
@@ -1499,6 +1503,14 @@ class AturDuitViewModel(
             AturDuitWidgetSupport.LAUNCH_DEBTS -> {
                 openDebtsAndReceivables()
             }
+            AturDuitWidgetSupport.LAUNCH_NOTES -> {
+                navigateToSidebar(AppDestination.DailyNotes)
+            }
+            AturDuitWidgetSupport.LAUNCH_QUICK_NOTE -> {
+                val nowToken = System.currentTimeMillis()
+                navigateToSidebar(AppDestination.DailyNotes)
+                _uiState.update { it.copy(quickNoteTriggerToken = nowToken) }
+            }
             "open_calendar" -> {
                 openCashflowCalendar()
             }
@@ -1510,6 +1522,10 @@ class AturDuitViewModel(
 
     fun consumeQuickExpenseTrigger() {
         _uiState.update { it.copy(quickExpenseTriggerToken = 0L) }
+    }
+
+    fun consumeQuickNoteTrigger() {
+        _uiState.update { it.copy(quickNoteTriggerToken = 0L) }
     }
 
     fun savePosition(
@@ -3888,6 +3904,7 @@ class AturDuitViewModel(
         onUserInteraction()
         onSnapshotSynced(_uiState.value.snapshot)
         onRemindersSynced(_uiState.value.reminders)
+        onNotesSynced(_uiState.value.dailyNotes)
         widgetCoordinator.refreshAllWidgets()
         _uiState.update { it.copy(widgetSettings = widgetCoordinator.readSettings()) }
         emitMessage("Semua widget layar utama diperbarui.")
@@ -3934,6 +3951,7 @@ class AturDuitViewModel(
         },
         private val onSnapshotSynced: (AppDataSnapshot) -> Unit = {},
         private val onRemindersSynced: (List<ReminderItem>) -> Unit = {},
+        private val onNotesSynced: (List<DailyNote>) -> Unit = {},
         private val widgetCoordinator: WidgetPlatformCoordinator = NoOpWidgetPlatformCoordinator(),
         private val minRefreshDurationMillis: Long = 280L
     ) : ViewModelProvider.Factory {
@@ -3957,6 +3975,7 @@ class AturDuitViewModel(
                     apkSha256Computer = apkSha256Computer,
                     onSnapshotSynced = onSnapshotSynced,
                     onRemindersSynced = onRemindersSynced,
+                    onNotesSynced = onNotesSynced,
                     widgetCoordinator = widgetCoordinator,
                     minRefreshDurationMillis = minRefreshDurationMillis
                 ) as T

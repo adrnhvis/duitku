@@ -17,6 +17,10 @@
     <string name="widget_positions_desc">Pantau saldo, target, dan kekurangan hingga 4 Pos prioritas langsung dari layar utama.</string>
     <string name="widget_reminders_label">Atur Duit • Tagihan &amp; Hutang</string>
     <string name="widget_reminders_desc">Lihat hingga 3 tagihan, tugas, atau hutang-piutang terdekat yang belum selesai.</string>
+    <string name="widget_tasks_label">Atur Duit • Tugas &amp; Deadline</string>
+    <string name="widget_tasks_desc">Pantau tugas dan deadline terdekat dengan tombol centang selesai langsung dari layar utama.</string>
+    <string name="widget_notes_label">Atur Duit • Catatan &amp; Notepad</string>
+    <string name="widget_notes_desc">Lihat catatan disematkan dan terbaru dengan tombol + Catatan cepat.</string>
 
     <string name="widget_loading_subtitle">Hari ini</string>
     <string name="widget_loading_progress">Memuat progres target hari ini…</string>
@@ -27,6 +31,7 @@
     <string name="widget_privacy_cd">Sembunyikan atau tampilkan saldo</string>
     <string name="widget_action_quick_income">+ Masuk</string>
     <string name="widget_action_quick_expense">+ Keluar</string>
+    <string name="widget_action_quick_note">+ Catatan</string>
     <string name="widget_action_quick_ai">AI</string>
     <string name="widget_action_quick_ai_cd">Catat pengeluaran cepat dengan AI</string>
 
@@ -34,4 +39,10 @@
     <string name="widget_positions_empty">Belum ada Pos prioritas. Ketuk untuk menambah Pos.</string>
     <string name="widget_reminders_title">Tagihan &amp; Hutang</string>
     <string name="widget_reminders_empty">Tidak ada tagihan atau hutang aktif. Ketuk untuk lihat tugas.</string>
+    <string name="widget_tasks_title">Tugas &amp; Deadline</string>
+    <string name="widget_tasks_empty">Semua tugas dan deadline selesai. Ketuk untuk tambah tugas.</string>
+    <string name="widget_task_mark_done_cd">Tandai tugas selesai</string>
+    <string name="widget_notes_title">Catatan Harian</string>
+    <string name="widget_notes_empty">Belum ada catatan tersimpan. Ketuk + Catatan untuk menulis.</string>
+    <string name="widget_note_pinned_cd">Catatan disematkan</string>
 </resources>

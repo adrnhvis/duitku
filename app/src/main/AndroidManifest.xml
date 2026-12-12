@@ -89,6 +89,33 @@
         </receiver>
 
         <receiver
+            android:name=".widget.AturDuitTasksWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_tasks_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.widget.ACTION_REFRESH" />
+                <action android:name="com.example.widget.ACTION_TOGGLE_TASK_DONE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/atur_duit_tasks_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.AturDuitNotesWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_notes_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.widget.ACTION_REFRESH" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/atur_duit_notes_widget_info" />
+        </receiver>
+
+        <receiver
             android:name=".widget.WidgetPinSuccessReceiver"
             android:exported="false" />
 

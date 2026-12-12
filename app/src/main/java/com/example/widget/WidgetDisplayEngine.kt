@@ -3,9 +3,11 @@ package com.example.widget
 import com.example.domain.AllocationEngine
 import com.example.domain.ReminderEngine
 import com.example.domain.model.AppDataSnapshot
+import com.example.domain.model.DailyNote
 import com.example.domain.model.ReminderItem
 import com.example.domain.model.ReminderPriority
 import com.example.domain.model.ReminderStatus
+import com.example.domain.model.ReminderType
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -68,6 +70,18 @@ enum class WidgetVariant(
         title = "Widget Tagihan & Hutang",
         sizeBadge = "4×2",
         description = "Menampilkan hingga 3 pengingat tagihan, tugas, atau hutang-piutang terdekat yang belum selesai."
+    ),
+    TASKS(
+        id = "tasks",
+        title = "Widget Tugas & Deadline",
+        sizeBadge = "4×2",
+        description = "Memantau hingga 3 tugas atau deadline terdekat dengan tombol centang selesai langsung dari layar utama."
+    ),
+    NOTES(
+        id = "notes",
+        title = "Widget Catatan & Notepad",
+        sizeBadge = "4×2",
+        description = "Menampilkan catatan disematkan dan terbaru lengkap dengan tombol + Catatan untuk mencatat cepat."
     )
 }
 
@@ -89,6 +103,26 @@ data class WidgetReminderItem(
     val amount: Long?,
     val isOverdue: Boolean,
     val dueBadgeText: String
+)
+
+data class WidgetTaskItem(
+    val id: String,
+    val title: String,
+    val typeLabel: String,
+    val dueDateIso: String,
+    val time: String,
+    val priorityLabel: String,
+    val isOverdue: Boolean,
+    val dueBadgeText: String
+)
+
+data class WidgetNoteItem(
+    val id: String,
+    val title: String,
+    val preview: String,
+    val categoryLabel: String,
+    val isPinned: Boolean,
+    val dateBadgeText: String
 )
 
 object WidgetDisplayEngine {
@@ -168,6 +202,129 @@ object WidgetDisplayEngine {
                     amount = displayAmount,
                     isOverdue = isOverdue,
                     dueBadgeText = badge
+                )
+            }
+            .toList()
+    }
+
+    fun selectUpcomingTasksAndDeadlines(
+        reminders: List<ReminderItem>,
+        todayIso: String = AllocationEngine.todayIso(),
+        nowTime: String = ReminderEngine.currentTimeHm(),
+        limit: Int = 3
+    ): List<WidgetTaskItem> {
+        if (limit <= 0) return emptyList()
+        val tomorrowIso = shiftDateIso(todayIso, 1)
+
+        return reminders
+            .asSequence()
+            .filter {
+                it.status == ReminderStatus.BELUM &&
+                    (it.jenis == ReminderType.TUGAS || it.jenis == ReminderType.DEADLINE)
+            }
+            .sortedWith(
+                compareBy<ReminderItem> { it.tanggalJatuhTempo }
+                    .thenBy { it.jam }
+                    .thenBy { priorityWeight(it.prioritas) }
+                    .thenBy { it.judul.lowercase() }
+            )
+            .take(limit)
+            .map { r ->
+                val isOverdue = r.tanggalJatuhTempo < todayIso ||
+                    (r.tanggalJatuhTempo == todayIso && r.jam < nowTime)
+                val badge = when {
+                    r.tanggalJatuhTempo < todayIso -> "Terlewat"
+                    r.tanggalJatuhTempo == todayIso && isOverdue -> "Lewat ${r.jam}"
+                    r.tanggalJatuhTempo == todayIso -> "Hari ini ${r.jam}"
+                    r.tanggalJatuhTempo == tomorrowIso -> "Besok ${r.jam}"
+                    else -> AllocationEngine.formatIndonesianDate(r.tanggalJatuhTempo)
+                }
+                WidgetTaskItem(
+                    id = r.id,
+                    title = r.judul,
+                    typeLabel = r.jenis.label,
+                    dueDateIso = r.tanggalJatuhTempo,
+                    time = r.jam,
+                    priorityLabel = r.prioritas.label,
+                    isOverdue = isOverdue,
+                    dueBadgeText = badge
+                )
+            }
+            .toList()
+    }
+
+    fun selectPinnedAndRecentNotes(
+        notes: List<DailyNote>,
+        todayIso: String = AllocationEngine.todayIso(),
+        limit: Int = 3
+    ): List<WidgetNoteItem> {
+        if (limit <= 0) return emptyList()
+        val yesterdayIso = shiftDateIso(todayIso, -1)
+
+        return notes
+            .asSequence()
+            .filter { it.hasContent }
+            .sortedWith(
+                compareByDescending<DailyNote> { it.isPinned }
+                    .thenByDescending { it.updatedAtMillis }
+                    .thenByDescending { it.createdAtMillis }
+            )
+            .take(limit)
+            .map { note ->
+                val cleanTitle = note.title.trim()
+                val collapsedContent = note.content.trim().replace(Regex("\\s+"), " ")
+                val firstChecklistText = note.checklistItems
+                    .firstOrNull { it.text.isNotBlank() }
+                    ?.text
+                    ?.trim()
+                    .orEmpty()
+
+                val resolvedTitle = when {
+                    cleanTitle.isNotEmpty() -> cleanTitle
+                    collapsedContent.isNotEmpty() -> collapsedContent
+                    firstChecklistText.isNotEmpty() -> firstChecklistText
+                    else -> "Catatan"
+                }
+
+                val checklistSummary = if (note.checklistItems.isNotEmpty()) {
+                    "${note.checkedCount}/${note.checklistItems.size} selesai"
+                } else {
+                    ""
+                }
+
+                val resolvedPreview = when {
+                    note.checklistItems.isNotEmpty() && collapsedContent.isNotEmpty() -> {
+                        if (cleanTitle.isEmpty()) {
+                            checklistSummary
+                        } else {
+                            "$checklistSummary • $collapsedContent"
+                        }
+                    }
+                    note.checklistItems.isNotEmpty() -> {
+                        val nextTodo = note.checklistItems.firstOrNull { !it.isChecked && it.text.isNotBlank() }?.text?.trim()
+                        if (!nextTodo.isNullOrEmpty() && nextTodo != resolvedTitle) {
+                            "$checklistSummary • $nextTodo"
+                        } else {
+                            "$checklistSummary checklist"
+                        }
+                    }
+                    collapsedContent.isNotEmpty() && cleanTitle.isNotEmpty() -> collapsedContent
+                    else -> "Ketuk untuk membuka catatan"
+                }
+
+                val dateBadge = when (note.noteDateIso) {
+                    todayIso -> "Hari ini"
+                    yesterdayIso -> "Kemarin"
+                    else -> AllocationEngine.formatIndonesianDate(note.noteDateIso)
+                }
+
+                WidgetNoteItem(
+                    id = note.id,
+                    title = resolvedTitle,
+                    preview = resolvedPreview,
+                    categoryLabel = note.category.label,
+                    isPinned = note.isPinned,
+                    dateBadgeText = dateBadge
                 )
             }
             .toList()
@@ -258,6 +415,76 @@ object WidgetDisplayEngine {
                     amount = rawAmount.takeIf { it > 0L },
                     isOverdue = cols[7] == "1",
                     dueBadgeText = unescapeField(cols[8])
+                )
+            }
+            .toList()
+    }
+
+    fun encodeTasks(items: List<WidgetTaskItem>): String {
+        if (items.isEmpty()) return ""
+        return items.joinToString("\n") { item ->
+            listOf(
+                escapeField(item.id),
+                escapeField(item.title),
+                escapeField(item.typeLabel),
+                escapeField(item.dueDateIso),
+                escapeField(item.time),
+                escapeField(item.priorityLabel),
+                if (item.isOverdue) "1" else "0",
+                escapeField(item.dueBadgeText)
+            ).joinToString("\t")
+        }
+    }
+
+    fun decodeTasks(raw: String?): List<WidgetTaskItem> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return raw.lineSequence()
+            .filter { it.isNotBlank() }
+            .mapNotNull { line ->
+                val cols = line.split("\t")
+                if (cols.size < 8) return@mapNotNull null
+                WidgetTaskItem(
+                    id = unescapeField(cols[0]),
+                    title = unescapeField(cols[1]),
+                    typeLabel = unescapeField(cols[2]),
+                    dueDateIso = unescapeField(cols[3]),
+                    time = unescapeField(cols[4]),
+                    priorityLabel = unescapeField(cols[5]),
+                    isOverdue = cols[6] == "1",
+                    dueBadgeText = unescapeField(cols[7])
+                )
+            }
+            .toList()
+    }
+
+    fun encodeNotes(items: List<WidgetNoteItem>): String {
+        if (items.isEmpty()) return ""
+        return items.joinToString("\n") { item ->
+            listOf(
+                escapeField(item.id),
+                escapeField(item.title),
+                escapeField(item.preview),
+                escapeField(item.categoryLabel),
+                if (item.isPinned) "1" else "0",
+                escapeField(item.dateBadgeText)
+            ).joinToString("\t")
+        }
+    }
+
+    fun decodeNotes(raw: String?): List<WidgetNoteItem> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return raw.lineSequence()
+            .filter { it.isNotBlank() }
+            .mapNotNull { line ->
+                val cols = line.split("\t")
+                if (cols.size < 6) return@mapNotNull null
+                WidgetNoteItem(
+                    id = unescapeField(cols[0]),
+                    title = unescapeField(cols[1]),
+                    preview = unescapeField(cols[2]),
+                    categoryLabel = unescapeField(cols[3]),
+                    isPinned = cols[4] == "1",
+                    dateBadgeText = unescapeField(cols[5])
                 )
             }
             .toList()

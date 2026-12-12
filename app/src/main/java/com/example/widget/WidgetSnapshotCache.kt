@@ -6,6 +6,7 @@ import android.content.Context
 import com.example.domain.AllocationEngine
 import com.example.domain.ReminderEngine
 import com.example.domain.model.AppDataSnapshot
+import com.example.domain.model.DailyNote
 import com.example.domain.model.ReminderItem
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -23,6 +24,9 @@ data class WidgetDisplayData(
     val topPositions: List<WidgetPositionItem> = emptyList(),
     val upcomingReminders: List<WidgetReminderItem> = emptyList(),
     val hasRemindersData: Boolean = false,
+    val upcomingTasks: List<WidgetTaskItem> = emptyList(),
+    val upcomingNotes: List<WidgetNoteItem> = emptyList(),
+    val hasNotesData: Boolean = false,
     val isBalanceHidden: Boolean = false,
     val widgetThemeMode: WidgetThemeMode = WidgetThemeMode.SYSTEM,
     val mainSummaryStyle: WidgetMainSummaryStyle = WidgetMainSummaryStyle.DAILY_TARGET
@@ -49,7 +53,10 @@ object WidgetSnapshotCache {
     private const val KEY_TOTAL_POS_SHORTFALL = "total_pos_shortfall"
     private const val KEY_TOP_POSITIONS = "top_positions_encoded"
     private const val KEY_UPCOMING_REMINDERS = "upcoming_reminders_encoded"
+    private const val KEY_UPCOMING_TASKS = "upcoming_tasks_encoded"
     private const val KEY_HAS_REMINDERS_DATA = "has_reminders_data"
+    private const val KEY_UPCOMING_NOTES = "upcoming_notes_encoded"
+    private const val KEY_HAS_NOTES_DATA = "has_notes_data"
     private const val KEY_BALANCE_HIDDEN = "widget_balance_hidden"
     private const val KEY_WIDGET_THEME_MODE = "widget_theme_mode"
     private const val KEY_MAIN_SUMMARY_STYLE = "widget_main_summary_style"
@@ -91,8 +98,16 @@ object WidgetSnapshotCache {
         todayIso: String = AllocationEngine.todayIso(),
         nowTime: String = ReminderEngine.currentTimeHm()
     ) {
-        val encoded = WidgetDisplayEngine.encodeReminders(
+        val encodedReminders = WidgetDisplayEngine.encodeReminders(
             WidgetDisplayEngine.selectUpcomingReminders(
+                reminders = reminders,
+                todayIso = todayIso,
+                nowTime = nowTime,
+                limit = 3
+            )
+        )
+        val encodedTasks = WidgetDisplayEngine.encodeTasks(
+            WidgetDisplayEngine.selectUpcomingTasksAndDeadlines(
                 reminders = reminders,
                 todayIso = todayIso,
                 nowTime = nowTime,
@@ -101,8 +116,28 @@ object WidgetSnapshotCache {
         )
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
-            .putString(KEY_UPCOMING_REMINDERS, encoded)
+            .putString(KEY_UPCOMING_REMINDERS, encodedReminders)
+            .putString(KEY_UPCOMING_TASKS, encodedTasks)
             .putBoolean(KEY_HAS_REMINDERS_DATA, true)
+            .apply()
+    }
+
+    fun saveNotes(
+        context: Context,
+        notes: List<DailyNote>,
+        todayIso: String = AllocationEngine.todayIso()
+    ) {
+        val encodedNotes = WidgetDisplayEngine.encodeNotes(
+            WidgetDisplayEngine.selectPinnedAndRecentNotes(
+                notes = notes,
+                todayIso = todayIso,
+                limit = 3
+            )
+        )
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_UPCOMING_NOTES, encodedNotes)
+            .putBoolean(KEY_HAS_NOTES_DATA, true)
             .apply()
     }
 
@@ -119,6 +154,8 @@ object WidgetSnapshotCache {
         }
         val topPositions = WidgetDisplayEngine.decodePositions(prefs.getString(KEY_TOP_POSITIONS, null))
         val upcomingReminders = WidgetDisplayEngine.decodeReminders(prefs.getString(KEY_UPCOMING_REMINDERS, null))
+        val upcomingTasks = WidgetDisplayEngine.decodeTasks(prefs.getString(KEY_UPCOMING_TASKS, null))
+        val upcomingNotes = WidgetDisplayEngine.decodeNotes(prefs.getString(KEY_UPCOMING_NOTES, null))
         return WidgetDisplayData(
             totalTarget = prefs.getLong(KEY_TOTAL_TARGET, 0L),
             bufferBalance = prefs.getLong(KEY_BUFFER_BALANCE, 0L),
@@ -131,6 +168,9 @@ object WidgetSnapshotCache {
             topPositions = topPositions,
             upcomingReminders = upcomingReminders,
             hasRemindersData = prefs.getBoolean(KEY_HAS_REMINDERS_DATA, false),
+            upcomingTasks = upcomingTasks,
+            upcomingNotes = upcomingNotes,
+            hasNotesData = prefs.getBoolean(KEY_HAS_NOTES_DATA, false),
             isBalanceHidden = prefs.getBoolean(KEY_BALANCE_HIDDEN, false),
             widgetThemeMode = WidgetThemeMode.fromKey(prefs.getString(KEY_WIDGET_THEME_MODE, null)),
             mainSummaryStyle = WidgetMainSummaryStyle.fromKey(prefs.getString(KEY_MAIN_SUMMARY_STYLE, null))
@@ -210,6 +250,16 @@ object WidgetSnapshotCache {
         if (remIds.isNotEmpty()) {
             AturDuitRemindersWidgetProvider.renderWidgets(appContext, manager, remIds)
         }
+
+        val taskIds = manager.getAppWidgetIds(ComponentName(appContext, AturDuitTasksWidgetProvider::class.java))
+        if (taskIds.isNotEmpty()) {
+            AturDuitTasksWidgetProvider.renderWidgets(appContext, manager, taskIds)
+        }
+
+        val noteIds = manager.getAppWidgetIds(ComponentName(appContext, AturDuitNotesWidgetProvider::class.java))
+        if (noteIds.isNotEmpty()) {
+            AturDuitNotesWidgetProvider.renderWidgets(appContext, manager, noteIds)
+        }
     }
 
     fun notifyWidgets(context: Context) {
@@ -223,6 +273,11 @@ object WidgetSnapshotCache {
 
     fun saveAndNotifyReminders(context: Context, reminders: List<ReminderItem>) {
         saveReminders(context, reminders)
+        notifyAllWidgets(context)
+    }
+
+    fun saveAndNotifyNotes(context: Context, notes: List<DailyNote>) {
+        saveNotes(context, notes)
         notifyAllWidgets(context)
     }
 
