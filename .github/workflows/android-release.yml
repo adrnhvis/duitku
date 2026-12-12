@@ -88,7 +88,8 @@ jobs:
           done
 
           VERSION_CODE=$((MAJ * 10000 + MIN * 100 + PAT + 10))
-          APK_NAME="Atur-Duit-Harian-${TAG_NAME}.apk"
+          APK_RELEASE_NAME="Atur-Duit-Harian-${TAG_NAME}-release.apk"
+          APK_DEBUG_NAME="Atur-Duit-Harian-${TAG_NAME}-debug.apk"
           ZIP_NAME="Atur-Duit-Harian-${TAG_NAME}.zip"
 
           if [ -n "$LATEST_TAG" ] && git rev-parse "refs/tags/${LATEST_TAG}" >/dev/null 2>&1; then
@@ -106,12 +107,13 @@ jobs:
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
-          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_release_name=${APK_RELEASE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_debug_name=${APK_DEBUG_NAME}" >> "$GITHUB_OUTPUT"
           echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
 
           echo "Prepared release ${TAG_NAME} (versionCode=${VERSION_CODE}, prev_tag=${LATEST_TAG:-none})"
 
-      - name: Restore and validate release keystore
+      - name: Restore and validate release and debug keystores
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -130,14 +132,19 @@ jobs:
             -storepass "$STORE_PASSWORD" \
             -alias upload >/dev/null
 
-          echo "Release keystore validated. Alias: upload"
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            base64 --decode debug.keystore.base64 > debug.keystore
+          fi
+          test -s debug.keystore
+
+          echo "Release and debug keystores validated."
 
       - name: Run unit tests
         run: |
           chmod +x gradlew
           ./gradlew :app:testDebugUnitTest --stacktrace
 
-      - name: Build signed Release APK
+      - name: Build signed Release and Debug APKs
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -151,37 +158,42 @@ jobs:
             exit 1
           fi
 
-          ./gradlew :app:assembleRelease --stacktrace
+          ./gradlew :app:assembleRelease :app:assembleDebug --stacktrace
 
-      - name: Package APK, ZIP, SHA-256, and Release Notes
+      - name: Package APKs, ZIP, SHA-256, and Release Notes
         env:
           TAG_NAME: ${{ steps.version.outputs.tag_name }}
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
           VERSION_CODE: ${{ steps.version.outputs.version_code }}
           PREV_TAG: ${{ steps.version.outputs.prev_tag }}
-          APK_NAME: ${{ steps.version.outputs.apk_name }}
+          APK_RELEASE_NAME: ${{ steps.version.outputs.apk_release_name }}
+          APK_DEBUG_NAME: ${{ steps.version.outputs.apk_debug_name }}
           ZIP_NAME: ${{ steps.version.outputs.zip_name }}
         run: |
           set -euo pipefail
           mkdir -p dist
 
-          APK_PATH="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' | head -n 1)"
-          if [ -z "$APK_PATH" ]; then
-            echo "Release APK was not generated."
+          RELEASE_APK_PATH="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' | head -n 1)"
+          DEBUG_APK_PATH="$(find app/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk' | head -n 1)"
+          if [ -z "$RELEASE_APK_PATH" ] || [ -z "$DEBUG_APK_PATH" ]; then
+            echo "Release or Debug APK was not generated."
             exit 1
           fi
 
-          cp "$APK_PATH" "dist/$APK_NAME"
+          cp "$RELEASE_APK_PATH" "dist/$APK_RELEASE_NAME"
+          cp "$DEBUG_APK_PATH" "dist/$APK_DEBUG_NAME"
           (
             cd dist
-            sha256sum "$APK_NAME" > SHA256SUMS.txt
-            zip -9 "$ZIP_NAME" "$APK_NAME" SHA256SUMS.txt
+            sha256sum "$APK_RELEASE_NAME" "$APK_DEBUG_NAME" > SHA256SUMS.txt
+            zip -9 "$ZIP_NAME" "$APK_RELEASE_NAME" "$APK_DEBUG_NAME" SHA256SUMS.txt
             sha256sum "$ZIP_NAME" >> SHA256SUMS.txt
           )
 
-          APK_SHA256="$(sha256sum "dist/$APK_NAME" | awk '{print $1}')"
+          REL_SHA256="$(sha256sum "dist/$APK_RELEASE_NAME" | awk '{print $1}')"
+          DBG_SHA256="$(sha256sum "dist/$APK_DEBUG_NAME" | awk '{print $1}')"
           ZIP_SHA256="$(sha256sum "dist/$ZIP_NAME" | awk '{print $1}')"
-          APK_SIZE="$(du -h "dist/$APK_NAME" | awk '{print $1}')"
+          REL_SIZE="$(du -h "dist/$APK_RELEASE_NAME" | awk '{print $1}')"
+          DBG_SIZE="$(du -h "dist/$APK_DEBUG_NAME" | awk '{print $1}')"
           ZIP_SIZE="$(du -h "dist/$ZIP_NAME" | awk '{print $1}')"
           SHORT_SHA="${GITHUB_SHA::7}"
           CHANGELOG_TEXT="$(cat "$RUNNER_TEMP/changelog.md")"
@@ -189,30 +201,31 @@ jobs:
           cat > "$RUNNER_TEMP/release-body.md" <<EOF
           ## Atur Duit Harian ${TAG_NAME} (Build ${VERSION_CODE})
 
-          Rilis otomatis dari branch \`main\` pada commit \`${SHORT_SHA}\`. Seluruh unit test telah dijalankan sebelum APK ditandatangani dan dipaketkan.
+          Rilis otomatis dari branch \`main\` pada commit \`${SHORT_SHA}\`. Seluruh unit test telah dijalankan sebelum kedua varian APK dipaketkan.
 
           ### Daftar Perubahan
           ${CHANGELOG_TEXT}
 
-          ### Sorotan Aplikasi
-          - **Alarm Pengingat Tepat Waktu**: Pengingat hutang, piutang, tagihan, dan tugas dikirim tepat waktu di latar belakang (walau aplikasi ditutup) dan aktif kembali setelah HP restart.
-          - **Jenis Pengeluaran Fleksibel**: Label *Pribadi* & *Jualan* dapat diubah, serta dapat menambah/mengedit/menghapus jenis pengeluaran kustom dengan dampak laporan yang jelas.
-          - **Widget Layar Utama & Pembaruan In-App**: Mendukung sensor privasi saldo di widget, pembaruan APK otomatis dari GitHub Releases, dan verifikasi SHA-256.
+          ### Sorotan Pembaruan
+          - **Pembaruan In-App Kompatibel (Release & Debug)**: Rilis menyertakan APK Release (tanda tangan produksi) dan APK Debug (kompatibel dengan build Debug/AI Studio) sehingga pembaruan dari dalam aplikasi otomatis memilih tanda tangan yang cocok.
+          - **Alarm Pengingat Tepat Waktu**: Pengingat hutang, piutang, tagihan, dan tugas dikirim tepat waktu di latar belakang dan aktif kembali setelah HP restart.
+          - **Jenis Pengeluaran Fleksibel**: Label *Pribadi* & *Jualan* dapat diubah, serta mendukung penambahan dan pengelolaan jenis pengeluaran kustom.
 
           ### File Rilis & Verifikasi SHA-256
-          | File Asset | Ukuran | SHA-256 |
-          | --- | --- | --- |
-          | \`${APK_NAME}\` | ${APK_SIZE} | \`${APK_SHA256}\` |
-          | \`${ZIP_NAME}\` | ${ZIP_SIZE} | \`${ZIP_SHA256}\` |
-          | \`SHA256SUMS.txt\` | Checksum | Verifikasi otomatis in-app & manual |
+          | File Asset | Varian | Ukuran | SHA-256 |
+          | --- | --- | --- | --- |
+          | \`${APK_RELEASE_NAME}\` | Release (Produksi) | ${REL_SIZE} | \`${REL_SHA256}\` |
+          | \`${APK_DEBUG_NAME}\` | Debug (AI Studio / Dev) | ${DBG_SIZE} | \`${DBG_SHA256}\` |
+          | \`${ZIP_NAME}\` | Arsip Lengkap | ${ZIP_SIZE} | \`${ZIP_SHA256}\` |
+          | \`SHA256SUMS.txt\` | Checksum | Checksum | Verifikasi otomatis per varian |
 
           \`\`\`text
           $(cat dist/SHA256SUMS.txt)
           \`\`\`
 
           ### Cara Instalasi
-          1. **Update langsung di aplikasi**: Buka **Pengaturan > Pembaruan Aplikasi** lalu ketuk **Update Sekarang** (aplikasi otomatis mengunduh APK dan mencocokkan SHA-256 dari \`SHA256SUMS.txt\`).
-          2. **Instalasi manual**: Unduh \`${APK_NAME}\` atau \`${ZIP_NAME}\` pada bagian **Assets** di bawah, lalu pasang di perangkat Android Anda.
+          1. **Update langsung di aplikasi**: Buka **Pengaturan > Pembaruan Aplikasi** lalu ketuk **Update Sekarang** (aplikasi otomatis memilih varian APK dengan tanda tangan yang cocok dan memverifikasi SHA-256).
+          2. **Instalasi manual**: Pilih \`${APK_RELEASE_NAME}\` jika sebelumnya memasang rilis produksi, atau \`${APK_DEBUG_NAME}\` jika sebelumnya memasang build Debug/AI Studio.
           EOF
 
           echo "Release package created:"
@@ -227,7 +240,8 @@ jobs:
           name: Atur Duit Harian ${{ steps.version.outputs.tag_name }}
           body_path: ${{ runner.temp }}/release-body.md
           files: |
-            dist/${{ steps.version.outputs.apk_name }}
+            dist/${{ steps.version.outputs.apk_release_name }}
+            dist/${{ steps.version.outputs.apk_debug_name }}
             dist/SHA256SUMS.txt
             dist/${{ steps.version.outputs.zip_name }}
           fail_on_unmatched_files: true
@@ -240,7 +254,8 @@ jobs:
         with:
           name: Atur-Duit-Harian-${{ steps.version.outputs.tag_name }}-Release-Files
           path: |
-            dist/${{ steps.version.outputs.apk_name }}
+            dist/${{ steps.version.outputs.apk_release_name }}
+            dist/${{ steps.version.outputs.apk_debug_name }}
             dist/SHA256SUMS.txt
             dist/${{ steps.version.outputs.zip_name }}
           if-no-files-found: error

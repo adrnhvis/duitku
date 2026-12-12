@@ -2,8 +2,10 @@ package com.example.update
 
 import android.content.Context
 import androidx.core.content.edit
+import com.example.domain.ApkBuildVariant
 import com.example.domain.AppUpdateEngine
 import com.example.domain.GitHubReleaseInfo
+import com.example.domain.ReleaseApkAsset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -105,7 +107,8 @@ data class AppUpdateConflictState(
     val installedVersionCode: Long,
     val apkVersionName: String,
     val apkVersionCode: Long,
-    val reasonMessage: String
+    val reasonMessage: String,
+    val alternateAsset: ReleaseApkAsset? = null
 )
 
 interface AppUpdateStorage {
@@ -239,7 +242,8 @@ object AppUpdatePersistenceHelper {
             apkDownloadUrl = "cached://ready",
             apkFileName = resolvedFileName,
             apkSizeBytes = config.downloadedSizeBytes.takeIf { it > 0L },
-            apkSha256 = config.downloadedSha256.takeIf { it.isNotBlank() }
+            apkSha256 = config.downloadedSha256.takeIf { it.isNotBlank() },
+            selectedApkVariant = AppUpdateEngine.inferApkVariant(resolvedFileName)
         )
         val isDismissed = config.dismissedVersionTag.equals(config.downloadedTagName, ignoreCase = true)
 
@@ -265,8 +269,10 @@ object AppUpdatePersistenceHelper {
         config: AppUpdateConfig,
         currentDownloadState: AppUpdateDownloadState,
         targetTagName: String,
+        targetFileName: String? = null,
         fileValidator: (path: String, expectedSizeBytes: Long) -> Boolean
     ): AppUpdateDownloadState.ReadyToInstall? {
+        val cleanTargetFile = targetFileName?.trim()?.takeIf { it.isNotEmpty() }
         val expectedFromConfig = if (config.downloadedTagName.equals(targetTagName, ignoreCase = true)) {
             config.downloadedSizeBytes
         } else {
@@ -275,6 +281,7 @@ object AppUpdatePersistenceHelper {
 
         if (currentDownloadState is AppUpdateDownloadState.ReadyToInstall &&
             currentDownloadState.tagName.equals(targetTagName, ignoreCase = true) &&
+            (cleanTargetFile == null || currentDownloadState.fileName.equals(cleanTargetFile, ignoreCase = true)) &&
             fileValidator(currentDownloadState.filePath, expectedFromConfig)
         ) {
             return currentDownloadState
@@ -282,6 +289,7 @@ object AppUpdatePersistenceHelper {
 
         if (config.downloadedTagName.equals(targetTagName, ignoreCase = true) &&
             config.downloadedFilePath.isNotBlank() &&
+            (cleanTargetFile == null || config.downloadedFileName.equals(cleanTargetFile, ignoreCase = true)) &&
             fileValidator(config.downloadedFilePath, config.downloadedSizeBytes)
         ) {
             return AppUpdateDownloadState.ReadyToInstall(
@@ -320,22 +328,34 @@ object AppUpdateIntegrityVerifier {
 }
 
 interface AppUpdateChecker {
-    suspend fun fetchLatestRelease(repoSlug: String = AppUpdateEngine.DEFAULT_REPO_SLUG): Result<GitHubReleaseInfo>
+    suspend fun fetchLatestRelease(
+        repoSlug: String = AppUpdateEngine.DEFAULT_REPO_SLUG,
+        preferDebugApk: Boolean = false
+    ): Result<GitHubReleaseInfo>
 }
 
-class GitHubAppUpdateChecker : AppUpdateChecker {
+class GitHubAppUpdateChecker(
+    private val defaultPreferDebugProvider: () -> Boolean = { false }
+) : AppUpdateChecker {
 
-    override suspend fun fetchLatestRelease(repoSlug: String): Result<GitHubReleaseInfo> =
+    override suspend fun fetchLatestRelease(
+        repoSlug: String,
+        preferDebugApk: Boolean
+    ): Result<GitHubReleaseInfo> =
         withContext(Dispatchers.IO) {
             val cleanSlug = AppUpdateEngine.normalizeRepoSlug(repoSlug)
                 ?: AppUpdateEngine.DEFAULT_REPO_SLUG
+            val useDebugVariant = preferDebugApk || defaultPreferDebugProvider()
 
             try {
                 // 1. Cek rilis stabil terbaru (/releases/latest)
                 val latestResp = executeGitHubGet("https://api.github.com/repos/$cleanSlug/releases/latest")
                 when (latestResp.code) {
                     in 200..299 -> {
-                        val parsed = AppUpdateEngine.parseGitHubReleaseJson(latestResp.body)
+                        val parsed = AppUpdateEngine.parseGitHubReleaseJson(
+                            jsonString = latestResp.body,
+                            preferDebugVariant = useDebugVariant
+                        )
                         if (parsed != null) {
                             return@withContext Result.success(enrichReleaseWithSha256(parsed))
                         }
@@ -350,7 +370,10 @@ class GitHubAppUpdateChecker : AppUpdateChecker {
                         val listResp = executeGitHubGet("https://api.github.com/repos/$cleanSlug/releases?per_page=10")
                         when (listResp.code) {
                             in 200..299 -> {
-                                val fallbackRelease = AppUpdateEngine.parseGitHubReleaseListJson(listResp.body)
+                                val fallbackRelease = AppUpdateEngine.parseGitHubReleaseListJson(
+                                    jsonString = listResp.body,
+                                    preferDebugVariant = useDebugVariant
+                                )
                                 return@withContext if (fallbackRelease != null) {
                                     Result.success(enrichReleaseWithSha256(fallbackRelease))
                                 } else {
@@ -403,18 +426,34 @@ class GitHubAppUpdateChecker : AppUpdateChecker {
     private data class HttpResponse(val code: Int, val body: String)
 
     private fun enrichReleaseWithSha256(release: GitHubReleaseInfo): GitHubReleaseInfo {
-        if (!release.apkSha256.isNullOrBlank()) return release
+        val needAssetHashes = release.apkSha256.isNullOrBlank() ||
+            release.apkAssets.any { it.sha256.isNullOrBlank() }
+        if (!needAssetHashes) return release
         val checksumUrl = release.checksumAssetUrl?.takeIf { it.startsWith("https://", ignoreCase = true) }
             ?: return release
-        val expectedHash = runCatching {
-            val text = executePlainGetWithRedirects(checksumUrl)
-            AppUpdateEngine.parseSha256SumsText(text, release.apkFileName)
-        }.getOrNull()
-        return if (expectedHash != null) {
-            release.copy(apkSha256 = expectedHash)
-        } else {
-            release
+        val sumsText = runCatching { executePlainGetWithRedirects(checksumUrl) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: return release
+
+        val enrichedAssets = release.apkAssets.map { asset ->
+            if (!asset.sha256.isNullOrBlank()) {
+                asset
+            } else {
+                val hash = AppUpdateEngine.parseSha256SumsText(sumsText, asset.fileName)
+                if (hash != null) asset.copy(sha256 = hash) else asset
+            }
         }
+        val selectedHash = release.apkSha256?.takeIf { it.isNotBlank() }
+            ?: AppUpdateEngine.parseSha256SumsText(sumsText, release.apkFileName)
+            ?: enrichedAssets.firstOrNull {
+                it.fileName.equals(release.apkFileName, ignoreCase = true)
+            }?.sha256
+
+        return release.copy(
+            apkSha256 = selectedHash,
+            apkAssets = enrichedAssets
+        )
     }
 
     private fun executePlainGetWithRedirects(initialUrl: String): String {

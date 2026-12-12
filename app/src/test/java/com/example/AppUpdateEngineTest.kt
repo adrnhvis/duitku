@@ -333,6 +333,128 @@ class AppUpdateEngineTest {
     }
 
     @Test
+    fun `dual APK release selects matching variant and resolves alternate asset cleanly`() {
+        val releaseSha = "1111111111111111111111111111111111111111111111111111111111111111"
+        val debugSha = "2222222222222222222222222222222222222222222222222222222222222222"
+        val dualJson = """
+            {
+              "tag_name": "v1.0.12",
+              "name": "Rilis v1.0.12",
+              "body": "Perbaikan pembaruan dual APK.",
+              "html_url": "https://github.com/adrnhvis/duitku/releases/tag/v1.0.12",
+              "draft": false,
+              "prerelease": false,
+              "assets": [
+                {
+                  "name": "Atur-Duit-Harian-v1.0.12-release.apk",
+                  "size": 10000000,
+                  "digest": "sha256:$releaseSha",
+                  "browser_download_url": "https://github.com/adrnhvis/duitku/releases/download/v1.0.12/Atur-Duit-Harian-v1.0.12-release.apk"
+                },
+                {
+                  "name": "Atur-Duit-Harian-v1.0.12-debug.apk",
+                  "size": 14000000,
+                  "digest": "sha256:$debugSha",
+                  "browser_download_url": "https://github.com/adrnhvis/duitku/releases/download/v1.0.12/Atur-Duit-Harian-v1.0.12-debug.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val releasePreferred = AppUpdateEngine.parseGitHubReleaseJson(dualJson, preferDebugVariant = false)
+        assertNotNull(releasePreferred)
+        assertEquals(com.example.domain.ApkBuildVariant.RELEASE, releasePreferred!!.selectedApkVariant)
+        assertEquals("Atur-Duit-Harian-v1.0.12-release.apk", releasePreferred.apkFileName)
+        assertEquals(releaseSha, releasePreferred.apkSha256)
+        assertEquals(2, releasePreferred.apkAssets.size)
+
+        val altDebug = releasePreferred.findAlternateApkAsset(releasePreferred.apkFileName)
+        assertNotNull(altDebug)
+        assertEquals(com.example.domain.ApkBuildVariant.DEBUG, altDebug!!.variant)
+
+        val switched = releasePreferred.withSelectedApkAsset(altDebug)
+        assertEquals(com.example.domain.ApkBuildVariant.DEBUG, switched.selectedApkVariant)
+        assertEquals("Atur-Duit-Harian-v1.0.12-debug.apk", switched.apkFileName)
+        assertEquals(debugSha, switched.apkSha256)
+
+        val debugPreferred = AppUpdateEngine.parseGitHubReleaseJson(dualJson, preferDebugVariant = true)
+        assertNotNull(debugPreferred)
+        assertEquals(com.example.domain.ApkBuildVariant.DEBUG, debugPreferred!!.selectedApkVariant)
+        assertEquals("Atur-Duit-Harian-v1.0.12-debug.apk", debugPreferred.apkFileName)
+        assertEquals(debugSha, debugPreferred.apkSha256)
+    }
+
+    @Test
+    fun `parseSha256SumsText strictly matches target file when multiple APKs exist`() {
+        val releaseSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        val debugSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        val sums = """
+            $releaseSha  Atur-Duit-Harian-v1.0.12-release.apk
+            $debugSha  Atur-Duit-Harian-v1.0.12-debug.apk
+        """.trimIndent()
+
+        assertEquals(
+            releaseSha,
+            AppUpdateEngine.parseSha256SumsText(sums, "Atur-Duit-Harian-v1.0.12-release.apk")
+        )
+        assertEquals(
+            debugSha,
+            AppUpdateEngine.parseSha256SumsText(sums, "Atur-Duit-Harian-v1.0.12-debug.apk")
+        )
+        assertNull(
+            AppUpdateEngine.parseSha256SumsText(sums, "Atur-Duit-Harian-v1.0.12-unknown.apk")
+        )
+    }
+
+    @Test
+    fun `hasMatchingReadyApk rejects cached release APK when debug APK is required`() {
+        val cfg = com.example.update.AppUpdateConfig(
+            downloadedTagName = "v1.0.12",
+            downloadedFileName = "Atur-Duit-Harian-v1.0.12-release.apk",
+            downloadedFilePath = "/files/updates/Atur-Duit-Harian-v1.0.12-release.apk",
+            downloadedSizeBytes = 10_000_000L
+        )
+        val readyState = com.example.update.AppUpdateDownloadState.ReadyToInstall(
+            tagName = "v1.0.12",
+            fileName = "Atur-Duit-Harian-v1.0.12-release.apk",
+            filePath = "/files/updates/Atur-Duit-Harian-v1.0.12-release.apk"
+        )
+
+        val mismatched = com.example.update.AppUpdatePersistenceHelper.hasMatchingReadyApk(
+            config = cfg,
+            currentDownloadState = readyState,
+            targetTagName = "v1.0.12",
+            targetFileName = "Atur-Duit-Harian-v1.0.12-debug.apk",
+            fileValidator = { _, _ -> true }
+        )
+        assertNull(mismatched)
+
+        val matched = com.example.update.AppUpdatePersistenceHelper.hasMatchingReadyApk(
+            config = cfg,
+            currentDownloadState = readyState,
+            targetTagName = "v1.0.12",
+            targetFileName = "Atur-Duit-Harian-v1.0.12-release.apk",
+            fileValidator = { _, _ -> true }
+        )
+        assertNotNull(matched)
+    }
+
+    @Test
+    fun `formatInstallConflictMessage translates raw Android installer errors cleanly`() {
+        val sigMsg = com.example.update.AppUpdateInstaller.formatInstallConflictMessage(
+            "INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package com.aistudio.aturduitharian.wkpvzt signatures do not match newer version; ignoring!"
+        )
+        assertFalse(sigMsg.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE"))
+        assertTrue(sigMsg.contains("Tanda tangan digital", ignoreCase = true))
+
+        val downgradeMsg = com.example.update.AppUpdateInstaller.formatInstallConflictMessage(
+            "INSTALL_FAILED_VERSION_DOWNGRADE"
+        )
+        assertFalse(downgradeMsg.contains("INSTALL_FAILED_VERSION_DOWNGRADE"))
+        assertTrue(downgradeMsg.contains("lebih rendah", ignoreCase = true))
+    }
+
+    @Test
     fun `live GitHubAppUpdateChecker probe for adrnhvis duitku returns structured result`() {
         val checker = com.example.update.GitHubAppUpdateChecker()
         val result = kotlinx.coroutines.runBlocking {

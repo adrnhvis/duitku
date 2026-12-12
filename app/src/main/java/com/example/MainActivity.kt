@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -59,6 +60,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -73,6 +75,9 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -114,8 +119,10 @@ import com.example.ai.configureAppCheck
 import com.example.data.local.AppDatabase
 import com.example.data.repository.AturDuitRepository
 import com.example.domain.AllocationEngine
+import com.example.domain.AppUpdateEngine
 import com.example.domain.GuideActionRoute
 import com.example.domain.RecurringAndCashCloseEngine
+import com.example.domain.ReleaseApkAsset
 import com.example.domain.ReminderEngine
 import com.example.domain.model.FiredReminderAlert
 import com.example.notification.AndroidNotificationPlatformAdapter
@@ -219,7 +226,8 @@ class MainActivity : ComponentActivity() {
         val aiQuickExpenseService = FirebaseAiQuickExpenseService(aiConfigStorage)
         val themePreferenceStorage = AndroidThemePreferenceStorage(applicationContext)
         val appUpdateStorage = AndroidAppUpdateStorage(applicationContext)
-        val appUpdateChecker = GitHubAppUpdateChecker()
+        val preferDebugApkProvider = { AppUpdateInstaller.isInstalledAppDebugSigned(applicationContext) }
+        val appUpdateChecker = GitHubAppUpdateChecker(defaultPreferDebugProvider = preferDebugApkProvider)
         val appUpdateDownloader = AndroidAppUpdateDownloader(applicationContext)
         val widgetCoordinator = AndroidWidgetPlatformCoordinator(applicationContext)
 
@@ -236,6 +244,7 @@ class MainActivity : ComponentActivity() {
                     appUpdateStorage = appUpdateStorage,
                     appUpdateChecker = appUpdateChecker,
                     appUpdateDownloader = appUpdateDownloader,
+                    preferDebugApkProvider = preferDebugApkProvider,
                     onSnapshotSynced = { snapshot ->
                         WidgetSnapshotCache.saveAndNotifySnapshot(applicationContext, snapshot)
                     },
@@ -295,6 +304,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AturDuitApp(
     viewModel: AturDuitViewModel,
@@ -324,7 +334,7 @@ fun AturDuitApp(
     var isExitingApp by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
-    val triggerReadyApkInstall: (String, Boolean) -> Unit = { apkPath, forceProceed ->
+    val triggerReadyApkInstall: (String) -> Unit = { apkPath ->
         val currentTag = (uiState.appUpdateDownloadState as? AppUpdateDownloadState.ReadyToInstall)?.tagName
             ?: (uiState.appUpdateStatus as? AppUpdateStatus.UpdateAvailable)?.release?.tagName
             ?: uiState.appUpdateConfig.downloadedTagName
@@ -347,16 +357,23 @@ fun AturDuitApp(
                 )
             }
         } else {
-            val compatibility = if (forceProceed) {
-                AppUpdateArchiveCheckResult.Compatible
-            } else {
-                AppUpdateInstaller.inspectApkCompatibility(context, apkPath)
-            }
-            when (compatibility) {
+            when (val compatibility = AppUpdateInstaller.inspectApkCompatibility(context, apkPath)) {
                 is AppUpdateArchiveCheckResult.InvalidArchive -> {
                     viewModel.reportUpdateArchiveError(compatibility.reason)
                 }
                 is AppUpdateArchiveCheckResult.SignatureMismatch -> {
+                    val currentRelease = (uiState.appUpdateStatus as? AppUpdateStatus.UpdateAvailable)?.release
+                    val alternateAsset = currentRelease?.findAlternateApkAsset(currentFileName)
+                    val installedVariantLabel = if (AppUpdateInstaller.isInstalledAppDebugSigned(context)) {
+                        "Debug"
+                    } else {
+                        "Release"
+                    }
+                    val reason = if (alternateAsset != null) {
+                        "Tanda tangan digital $currentFileName berbeda dengan aplikasi terpasang (sertifikat $installedVariantLabel). Rilis ini menyediakan varian ${alternateAsset.variant.label} (${alternateAsset.fileName}) yang dapat dipasang langsung tanpa menghapus data."
+                    } else {
+                        "Tanda tangan digital $currentFileName berbeda dengan aplikasi terpasang (sertifikat $installedVariantLabel). Android melarang menimpa aplikasi dengan sertifikat berbeda agar data tetap aman."
+                    }
                     viewModel.showUpdateConflict(
                         AppUpdateConflictState(
                             tagName = currentTag.ifBlank { "v${compatibility.apkVersionName}" },
@@ -367,7 +384,8 @@ fun AturDuitApp(
                             installedVersionCode = compatibility.installedVersionCode,
                             apkVersionName = compatibility.apkVersionName,
                             apkVersionCode = compatibility.apkVersionCode,
-                            reasonMessage = "Tanda tangan digital APK baru berbeda dengan aplikasi yang terpasang (misalnya build debug vs rilis GitHub). Android melarang menimpa aplikasi jika sertifikatnya berbeda."
+                            reasonMessage = reason,
+                            alternateAsset = alternateAsset
                         )
                     )
                 }
@@ -508,7 +526,7 @@ fun AturDuitApp(
                     if (AppUpdateInstaller.canRequestPackageInstalls(context)) {
                         val resumePath = viewModel.consumePendingInstallIfReady()
                         if (resumePath != null) {
-                            triggerReadyApkInstall(resumePath, false)
+                            triggerReadyApkInstall(resumePath)
                         }
                     }
                 }
@@ -609,15 +627,48 @@ fun AturDuitApp(
 
     val activeConflict = uiState.appUpdateConflict
     if (!uiState.appLockState.isLocked && activeConflict != null) {
+        val releaseHtmlUrl = (uiState.appUpdateStatus as? AppUpdateStatus.UpdateAvailable)
+            ?.release
+            ?.htmlUrl
+            ?.takeIf { it.isNotBlank() }
+            ?: AppUpdateEngine.DEFAULT_RELEASES_PAGE_URL
         AppUpdateConflictDialog(
             conflict = activeConflict,
+            onSwitchToAlternateApk = activeConflict.alternateAsset?.let { altAsset ->
+                {
+                    viewModel.switchToAlternateApkAndUpdate(
+                        asset = altAsset,
+                        onOpenBrowserFallback = { url ->
+                            openExternalUrl(context, url) { msg ->
+                                viewModel.notifyMessage(msg)
+                            }
+                        },
+                        onReadyToInstall = { path ->
+                            triggerReadyApkInstall(path)
+                        }
+                    )
+                }
+            },
+            onRedownloadApk = {
+                viewModel.redownloadCurrentUpdate(
+                    onOpenBrowserFallback = { url ->
+                        openExternalUrl(context, url) { msg ->
+                            viewModel.notifyMessage(msg)
+                        }
+                    },
+                    onReadyToInstall = { path ->
+                        triggerReadyApkInstall(path)
+                    }
+                )
+            },
+            onOpenReleasesPage = {
+                viewModel.dismissUpdateConflict()
+                openExternalUrl(context, releaseHtmlUrl) { msg ->
+                    viewModel.notifyMessage(msg)
+                }
+            },
             onExportBackup = {
                 exportJsonLauncher.launch("cadangan-atur-duit-${AllocationEngine.todayIso()}.json")
-            },
-            onForceInstall = {
-                val path = activeConflict.filePath
-                viewModel.dismissUpdateConflict()
-                triggerReadyApkInstall(path, true)
             },
             onDismiss = viewModel::dismissUpdateConflict
         )
@@ -879,11 +930,25 @@ fun AturDuitApp(
                                 .fillMaxHeight(),
                             contentAlignment = Alignment.TopCenter
                         ) {
-                            Box(
+                            val pullToRefreshState = rememberPullToRefreshState()
+                            PullToRefreshBox(
+                                isRefreshing = uiState.isRefreshing,
+                                onRefresh = viewModel::reloadAppData,
+                                state = pullToRefreshState,
                                 modifier = Modifier
                                     .fillMaxHeight()
                                     .widthIn(max = 660.dp)
                                     .fillMaxWidth()
+                                    .testTag("global_pull_to_refresh"),
+                                indicator = {
+                                    PullToRefreshDefaults.Indicator(
+                                        state = pullToRefreshState,
+                                        isRefreshing = uiState.isRefreshing,
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.align(Alignment.TopCenter)
+                                    )
+                                }
                             ) {
                                 AnimatedContent(
                                     targetState = uiState.currentDestination,
@@ -966,7 +1031,7 @@ fun AturDuitApp(
                                                             }
                                                         },
                                                         onReadyToInstall = { path ->
-                                                            triggerReadyApkInstall(path, false)
+                                                            triggerReadyApkInstall(path)
                                                         }
                                                     )
                                                 },
@@ -974,7 +1039,7 @@ fun AturDuitApp(
                                                 onInstallReadyUpdate = {
                                                     viewModel.installReadyAppUpdate(
                                                         onReadyToInstall = { path ->
-                                                            triggerReadyApkInstall(path, false)
+                                                            triggerReadyApkInstall(path)
                                                         },
                                                         onOpenBrowserFallback = { url ->
                                                             openExternalUrl(context, url) { msg ->
@@ -1187,7 +1252,7 @@ fun AturDuitApp(
                                                         }
                                                     },
                                                     onReadyToInstall = { path ->
-                                                        triggerReadyApkInstall(path, false)
+                                                        triggerReadyApkInstall(path)
                                                     }
                                                 )
                                             },
@@ -1195,7 +1260,7 @@ fun AturDuitApp(
                                             onInstallReadyUpdate = {
                                                 viewModel.installReadyAppUpdate(
                                                     onReadyToInstall = { path ->
-                                                        triggerReadyApkInstall(path, false)
+                                                        triggerReadyApkInstall(path)
                                                     },
                                                     onOpenBrowserFallback = { url ->
                                                         openExternalUrl(context, url) { msg ->
@@ -1486,17 +1551,20 @@ private fun MissedRemindersDialog(
 @Composable
 private fun AppUpdateConflictDialog(
     conflict: AppUpdateConflictState,
+    onSwitchToAlternateApk: (() -> Unit)?,
+    onRedownloadApk: () -> Unit,
+    onOpenReleasesPage: () -> Unit,
     onExportBackup: () -> Unit,
-    onForceInstall: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sem = LocalSemanticColors.current
+    val altAsset = conflict.alternateAsset
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
                 text = if (conflict.isSignatureMismatch) {
-                    "Paket Bentrok Tanda Tangan"
+                    "Tanda Tangan APK Tidak Cocok"
                 } else {
                     "Versi Pembaruan Bentrok"
                 }
@@ -1541,29 +1609,78 @@ private fun AppUpdateConflictDialog(
                                 color = sem.onDangerContainer
                             )
                         }
+                        if (conflict.fileName.isNotBlank()) {
+                            Text(
+                                text = "Berkas: ${conflict.fileName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = sem.onDangerContainer
+                            )
+                        }
                     }
                 }
                 Text(
-                    text = "Agar data aman sebelum menghapus aplikasi lama lalu memasang APK baru, ekspor cadangan JSON terlebih dahulu.",
+                    text = if (conflict.isSignatureMismatch && altAsset != null && onSwitchToAlternateApk != null) {
+                        "Ketuk tombol di bawah untuk mengunduh varian ${altAsset.variant.label} dan memasangnya langsung tanpa menghapus data aplikasi."
+                    } else if (conflict.isSignatureMismatch) {
+                        "Jika ingin berpindah sertifikat rilis secara manual, ekspor cadangan JSON terlebih dahulu agar seluruh catatan keuangan tetap aman."
+                    } else {
+                        "Anda dapat mengunduh ulang APK terbaru atau mengekspor cadangan JSON untuk keamanan data."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = sem.mutedText
                 )
-                OutlinedButton(
-                    onClick = onForceInstall,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("update_conflict_force_install_button")
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Tetap Coba Pasang")
+                    if (conflict.isSignatureMismatch && altAsset != null && onSwitchToAlternateApk != null) {
+                        Button(
+                            onClick = onSwitchToAlternateApk,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("update_conflict_switch_variant_button")
+                        ) {
+                            Text("Unduh Varian ${altAsset.variant.label} & Pasang")
+                        }
+                        OutlinedButton(
+                            onClick = onExportBackup,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("update_conflict_export_json_button")
+                        ) {
+                            Text("Ekspor Cadangan JSON")
+                        }
+                    } else {
+                        Button(
+                            onClick = onExportBackup,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("update_conflict_export_json_button")
+                        ) {
+                            Text("Ekspor Cadangan JSON")
+                        }
+                        OutlinedButton(
+                            onClick = onRedownloadApk,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("update_conflict_redownload_button")
+                        ) {
+                            Text("Unduh Ulang APK")
+                        }
+                    }
                 }
             }
         },
         confirmButton = {
-            Button(
-                onClick = onExportBackup,
-                modifier = Modifier.testTag("update_conflict_export_json_button")
+            TextButton(
+                onClick = onOpenReleasesPage,
+                modifier = Modifier.testTag("update_conflict_open_github_button")
             ) {
-                Text("Ekspor Cadangan JSON")
+                Text("Buka GitHub")
             }
         },
         dismissButton = {

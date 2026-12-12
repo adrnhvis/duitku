@@ -25,6 +25,7 @@ import com.example.data.repository.ConfirmedAiExpenseInput
 import com.example.domain.AllocationEngine
 import com.example.domain.AppUpdateEngine
 import com.example.domain.BalanceTransferEngine
+import com.example.domain.ReleaseApkAsset
 import com.example.domain.CashflowCalendarEngine
 import com.example.domain.DailyExpenseEngine
 import com.example.domain.DailyNoteEngine
@@ -192,6 +193,7 @@ data class BuiltInTestCaseResult(
 
 data class AturDuitUiState(
     val isLoading: Boolean = true,
+    val isRefreshing: Boolean = false,
     val currentDestination: AppDestination = AppDestination.MainTab(AppTab.Home),
     val navigationHistory: List<AppDestination> = emptyList(),
     val isSidebarOpen: Boolean = false,
@@ -327,6 +329,7 @@ class AturDuitViewModel(
     private val appUpdateChecker: AppUpdateChecker = GitHubAppUpdateChecker(),
     private val appUpdateDownloader: AppUpdateDownloader = NoOpAppUpdateDownloader(),
     private val currentVersionProvider: () -> String = { BuildConfig.VERSION_NAME },
+    private val preferDebugApkProvider: () -> Boolean = { false },
     private val apkFileValidator: (path: String, expectedSizeBytes: Long) -> Boolean = { path, expectedSize ->
         val file = File(path)
         file.isFile && file.length() > 0L && (expectedSize <= 0L || file.length() == expectedSize)
@@ -336,7 +339,8 @@ class AturDuitViewModel(
     },
     private val onSnapshotSynced: (AppDataSnapshot) -> Unit = {},
     private val onRemindersSynced: (List<ReminderItem>) -> Unit = {},
-    private val widgetCoordinator: WidgetPlatformCoordinator = NoOpWidgetPlatformCoordinator()
+    private val widgetCoordinator: WidgetPlatformCoordinator = NoOpWidgetPlatformCoordinator(),
+    private val minRefreshDurationMillis: Long = 280L
 ) : ViewModel() {
 
     private val initialLockState = appLockService.loadInitialState()
@@ -394,6 +398,7 @@ class AturDuitViewModel(
     private val transactionLock = Any()
     private var transactionInFlight: Boolean = false
     private var appUpdateDownloadJob: Job? = null
+    private var reloadJob: Job? = null
 
     private fun launchSingleFlightTransaction(block: suspend () -> Unit) {
         val acquired = synchronized(transactionLock) {
@@ -634,6 +639,62 @@ class AturDuitViewModel(
             }
         }
         repository.updateLastReminderCheckMillis(now)
+    }
+
+    fun reloadAppData() {
+        onUserInteraction()
+        val current = _uiState.value
+        if (current.isRefreshing || current.appLockState.isLocked) return
+
+        _uiState.update { it.copy(isRefreshing = true) }
+        reloadJob = viewModelScope.launch {
+            try {
+                AppReloadCoordinator.executeRefresh(
+                    loadFullData = {
+                        repository.ensureInitialized()
+                        repository.loadFullDataOnce()
+                    },
+                    onDataLoaded = { result ->
+                        val freshData = result.fullData
+                        _uiState.update { state ->
+                            state.copy(
+                                isLoading = false,
+                                snapshot = freshData.snapshot,
+                                breakdown = result.breakdown,
+                                reminders = freshData.reminders,
+                                dailyExpenses = freshData.dailyExpenses,
+                                expenseCategories = freshData.expenseCategories,
+                                expenseTypes = freshData.expenseTypes,
+                                dailyNotes = freshData.dailyNotes,
+                                recurringTemplates = freshData.recurringTemplates,
+                                dailyCashCloses = freshData.dailyCashCloses,
+                                balanceTransfers = freshData.balanceTransfers,
+                                reminderCheckNowMillis = result.syncedAtMillis
+                            )
+                        }
+                    },
+                    refreshNotifications = { now ->
+                        notificationService.refreshPermissionStatus()
+                        notificationService.rescheduleAll()
+                        notificationService.checkDueSchedules(now)
+                    },
+                    syncWidgets = { snapshot, reminders ->
+                        onSnapshotSynced(snapshot)
+                        onRemindersSynced(reminders)
+                        widgetCoordinator.refreshAllWidgets()
+                        refreshWidgetSettings()
+                    },
+                    checkForUpdateSilently = {
+                        if (_uiState.value.appUpdateStatus !is AppUpdateStatus.Checking) {
+                            performAppUpdateCheck(silent = true)
+                        }
+                    },
+                    minRefreshDurationMillis = minRefreshDurationMillis
+                )
+            } finally {
+                _uiState.update { it.copy(isRefreshing = false) }
+            }
+        }
     }
 
     fun openSidebar() {
@@ -3176,6 +3237,13 @@ class AturDuitViewModel(
     }
 
     fun checkForAppUpdate(silent: Boolean = false) {
+        if (_uiState.value.appUpdateStatus is AppUpdateStatus.Checking) return
+        viewModelScope.launch {
+            performAppUpdateCheck(silent = silent)
+        }
+    }
+
+    private suspend fun performAppUpdateCheck(silent: Boolean) {
         val state = _uiState.value
         val slug = AppUpdateEngine.DEFAULT_REPO_SLUG
         if (state.appUpdateStatus is AppUpdateStatus.Checking) return
@@ -3187,9 +3255,12 @@ class AturDuitViewModel(
         if (!silent || !hasCachedReadyApk) {
             _uiState.update { it.copy(appUpdateStatus = AppUpdateStatus.Checking) }
         }
-        viewModelScope.launch {
-            val now = System.currentTimeMillis()
-            val result = appUpdateChecker.fetchLatestRelease(slug)
+        val now = System.currentTimeMillis()
+        try {
+            val result = appUpdateChecker.fetchLatestRelease(
+                repoSlug = slug,
+                preferDebugApk = preferDebugApkProvider()
+            )
             val currentVersion = currentVersionProvider().ifBlank { "1.0" }
 
             result.fold(
@@ -3210,6 +3281,7 @@ class AturDuitViewModel(
                             config = baseCfg,
                             currentDownloadState = currentDl,
                             targetTagName = release.tagName,
+                            targetFileName = release.apkFileName,
                             fileValidator = apkFileValidator
                         )
                         val shouldKeepInFlight = currentDl is AppUpdateDownloadState.Downloading ||
@@ -3218,8 +3290,7 @@ class AturDuitViewModel(
 
                         val nextCfg = if (matchingReady == null &&
                             !shouldKeepInFlight &&
-                            baseCfg.downloadedTagName.isNotBlank() &&
-                            !baseCfg.downloadedTagName.equals(release.tagName, ignoreCase = true)
+                            (baseCfg.downloadedTagName.isNotBlank() || baseCfg.downloadedFilePath.isNotBlank())
                         ) {
                             deleteApkFileQuietly(baseCfg.downloadedFilePath)
                             AppUpdatePersistenceHelper.clearDownloadedMetadata(baseCfg)
@@ -3303,6 +3374,20 @@ class AturDuitViewModel(
                     }
                 }
             )
+        } catch (ce: CancellationException) {
+            if (_uiState.value.appUpdateStatus is AppUpdateStatus.Checking) {
+                _uiState.update { stateAfterCancel ->
+                    val currentDl = stateAfterCancel.appUpdateDownloadState
+                    val keepCachedUpdate = silent &&
+                        previousStatus is AppUpdateStatus.UpdateAvailable &&
+                        (currentDl is AppUpdateDownloadState.ReadyToInstall ||
+                            currentDl is AppUpdateDownloadState.PreparingInstall)
+                    stateAfterCancel.copy(
+                        appUpdateStatus = if (keepCachedUpdate) previousStatus else AppUpdateStatus.Idle
+                    )
+                }
+            }
+            throw ce
         }
     }
 
@@ -3325,6 +3410,7 @@ class AturDuitViewModel(
             config = _uiState.value.appUpdateConfig,
             currentDownloadState = currentDl,
             targetTagName = release.tagName,
+            targetFileName = release.apkFileName,
             fileValidator = apkFileValidator
         )
         if (matchingReady != null) {
@@ -3464,25 +3550,27 @@ class AturDuitViewModel(
     ) {
         onUserInteraction()
         val state = _uiState.value
+        val activeRelease = (state.appUpdateStatus as? AppUpdateStatus.UpdateAvailable)?.release
+        val targetTag = activeRelease?.tagName ?: state.appUpdateConfig.downloadedTagName
+        val targetFile = activeRelease?.apkFileName ?: state.appUpdateConfig.downloadedFileName.takeIf { it.isNotBlank() }
         val ready = when (val dl = state.appUpdateDownloadState) {
             is AppUpdateDownloadState.ReadyToInstall -> dl.takeIf {
-                val expectedSize = if (state.appUpdateConfig.downloadedTagName.equals(it.tagName, ignoreCase = true)) {
+                val matchesReleaseTag = targetTag.isBlank() || dl.tagName.equals(targetTag, ignoreCase = true)
+                val matchesReleaseFile = targetFile.isNullOrBlank() || dl.fileName.equals(targetFile, ignoreCase = true)
+                val expectedSize = if (state.appUpdateConfig.downloadedTagName.equals(dl.tagName, ignoreCase = true)) {
                     state.appUpdateConfig.downloadedSizeBytes
                 } else {
                     0L
                 }
-                apkFileValidator(it.filePath, expectedSize)
+                matchesReleaseTag && matchesReleaseFile && apkFileValidator(dl.filePath, expectedSize)
             }
             else -> {
-                val targetTag = (state.appUpdateStatus as? AppUpdateStatus.UpdateAvailable)
-                    ?.release
-                    ?.tagName
-                    ?: state.appUpdateConfig.downloadedTagName
                 if (targetTag.isNotBlank()) {
                     AppUpdatePersistenceHelper.hasMatchingReadyApk(
                         config = state.appUpdateConfig,
                         currentDownloadState = dl,
                         targetTagName = targetTag,
+                        targetFileName = targetFile,
                         fileValidator = apkFileValidator
                     )
                 } else {
@@ -3510,6 +3598,61 @@ class AturDuitViewModel(
         }
     }
 
+    fun switchToAlternateApkAndUpdate(
+        asset: ReleaseApkAsset,
+        onOpenBrowserFallback: (String) -> Unit,
+        onReadyToInstall: (String) -> Unit
+    ) {
+        onUserInteraction()
+        val status = _uiState.value.appUpdateStatus as? AppUpdateStatus.UpdateAvailable ?: return
+        val nextRelease = status.release.withSelectedApkAsset(asset)
+        val cfg = _uiState.value.appUpdateConfig
+        deleteApkFileQuietly(cfg.downloadedFilePath)
+        val cleanedCfg = AppUpdatePersistenceHelper.clearDownloadedMetadata(cfg)
+        appUpdateStorage.saveConfig(cleanedCfg)
+        _uiState.update {
+            it.copy(
+                appUpdateConfig = cleanedCfg,
+                appUpdateStatus = status.copy(release = nextRelease),
+                appUpdateDownloadState = AppUpdateDownloadState.Idle,
+                appUpdateConflict = null
+            )
+        }
+        startInAppUpdate(
+            onOpenBrowserFallback = onOpenBrowserFallback,
+            onReadyToInstall = onReadyToInstall
+        )
+    }
+
+    fun redownloadCurrentUpdate(
+        onOpenBrowserFallback: (String) -> Unit,
+        onReadyToInstall: (String) -> Unit
+    ) {
+        onUserInteraction()
+        val cfg = _uiState.value.appUpdateConfig
+        deleteApkFileQuietly(cfg.downloadedFilePath)
+        val cleanedCfg = AppUpdatePersistenceHelper.clearDownloadedMetadata(cfg)
+        appUpdateStorage.saveConfig(cleanedCfg)
+        _uiState.update {
+            it.copy(
+                appUpdateConfig = cleanedCfg,
+                appUpdateDownloadState = AppUpdateDownloadState.Idle,
+                appUpdateConflict = null
+            )
+        }
+        val status = _uiState.value.appUpdateStatus as? AppUpdateStatus.UpdateAvailable
+        val hasDirectUrl = status?.release?.apkDownloadUrl
+            ?.takeIf { it.isNotBlank() && !it.startsWith("cached://") } != null
+        if (status != null && hasDirectUrl) {
+            startInAppUpdate(
+                onOpenBrowserFallback = onOpenBrowserFallback,
+                onReadyToInstall = onReadyToInstall
+            )
+        } else {
+            checkForAppUpdate(silent = false)
+        }
+    }
+
     fun markPendingInstallPermission(tagName: String) {
         val resolvedTag = tagName.ifBlank { _uiState.value.appUpdateConfig.downloadedTagName }
         val updatedCfg = _uiState.value.appUpdateConfig.copy(pendingInstallTagName = resolvedTag)
@@ -3533,10 +3676,16 @@ class AturDuitViewModel(
         appUpdateStorage.saveConfig(cleanedCfg)
         _uiState.update { it.copy(appUpdateConfig = cleanedCfg) }
 
+        val targetFile = (state.appUpdateStatus as? AppUpdateStatus.UpdateAvailable)
+            ?.release
+            ?.apkFileName
+            ?: cleanedCfg.downloadedFileName.takeIf { it.isNotBlank() }
+
         val match = AppUpdatePersistenceHelper.hasMatchingReadyApk(
             config = cleanedCfg,
             currentDownloadState = state.appUpdateDownloadState,
             targetTagName = pendingTag,
+            targetFileName = targetFile,
             fileValidator = apkFileValidator
         )
         return match?.filePath
@@ -3649,6 +3798,13 @@ class AturDuitViewModel(
                 val filePath = ready?.filePath ?: state.appUpdateConfig.downloadedFilePath
                 val fileName = ready?.fileName ?: state.appUpdateConfig.downloadedFileName
                 val tagName = ready?.tagName ?: state.appUpdateConfig.downloadedTagName
+                val release = (state.appUpdateStatus as? AppUpdateStatus.UpdateAvailable)?.release
+                val alternateAsset = release?.findAlternateApkAsset(fileName)
+                val detailedMessage = if (alternateAsset != null) {
+                    "${event.message} Rilis ini juga menyediakan varian ${alternateAsset.variant.label} (${alternateAsset.fileName}) yang dapat diunduh dan dipasang tanpa menghapus data."
+                } else {
+                    event.message
+                }
                 if (filePath.isNotBlank()) {
                     _uiState.update {
                         it.copy(
@@ -3661,12 +3817,13 @@ class AturDuitViewModel(
                                 installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
                                 apkVersionName = AppUpdateEngine.stripVersionPrefix(tagName).ifBlank { "?" },
                                 apkVersionCode = 0L,
-                                reasonMessage = event.message
+                                reasonMessage = detailedMessage,
+                                alternateAsset = alternateAsset
                             )
                         )
                     }
                 } else {
-                    emitMessage(event.message)
+                    emitMessage(detailedMessage)
                 }
             }
             AppUpdateInstallEvent.Aborted -> {
@@ -3767,6 +3924,7 @@ class AturDuitViewModel(
         private val appUpdateChecker: AppUpdateChecker = GitHubAppUpdateChecker(),
         private val appUpdateDownloader: AppUpdateDownloader = NoOpAppUpdateDownloader(),
         private val currentVersionProvider: () -> String = { BuildConfig.VERSION_NAME },
+        private val preferDebugApkProvider: () -> Boolean = { false },
         private val apkFileValidator: (path: String, expectedSizeBytes: Long) -> Boolean = { path, expectedSize ->
             val file = File(path)
             file.isFile && file.length() > 0L && (expectedSize <= 0L || file.length() == expectedSize)
@@ -3776,7 +3934,8 @@ class AturDuitViewModel(
         },
         private val onSnapshotSynced: (AppDataSnapshot) -> Unit = {},
         private val onRemindersSynced: (List<ReminderItem>) -> Unit = {},
-        private val widgetCoordinator: WidgetPlatformCoordinator = NoOpWidgetPlatformCoordinator()
+        private val widgetCoordinator: WidgetPlatformCoordinator = NoOpWidgetPlatformCoordinator(),
+        private val minRefreshDurationMillis: Long = 280L
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -3793,11 +3952,13 @@ class AturDuitViewModel(
                     appUpdateChecker = appUpdateChecker,
                     appUpdateDownloader = appUpdateDownloader,
                     currentVersionProvider = currentVersionProvider,
+                    preferDebugApkProvider = preferDebugApkProvider,
                     apkFileValidator = apkFileValidator,
                     apkSha256Computer = apkSha256Computer,
                     onSnapshotSynced = onSnapshotSynced,
                     onRemindersSynced = onRemindersSynced,
-                    widgetCoordinator = widgetCoordinator
+                    widgetCoordinator = widgetCoordinator,
+                    minRefreshDurationMillis = minRefreshDurationMillis
                 ) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

@@ -1,5 +1,19 @@
 package com.example.domain
 
+enum class ApkBuildVariant(val key: String, val label: String) {
+    RELEASE("release", "Release"),
+    DEBUG("debug", "Debug"),
+    UNKNOWN("unknown", "Standar")
+}
+
+data class ReleaseApkAsset(
+    val fileName: String,
+    val downloadUrl: String,
+    val sizeBytes: Long? = null,
+    val sha256: String? = null,
+    val variant: ApkBuildVariant = AppUpdateEngine.inferApkVariant(fileName)
+)
+
 data class GitHubReleaseInfo(
     val tagName: String,
     val versionName: String,
@@ -12,15 +26,35 @@ data class GitHubReleaseInfo(
     val isPreRelease: Boolean = false,
     val apkSizeBytes: Long? = null,
     val apkSha256: String? = null,
-    val checksumAssetUrl: String? = null
+    val checksumAssetUrl: String? = null,
+    val apkAssets: List<ReleaseApkAsset> = emptyList(),
+    val selectedApkVariant: ApkBuildVariant = ApkBuildVariant.UNKNOWN
 ) {
     val preferredDownloadUrl: String
         get() = apkDownloadUrl?.takeIf { it.isNotBlank() } ?: htmlUrl
+
+    fun findAlternateApkAsset(currentFileName: String?): ReleaseApkAsset? {
+        val cleanCurrent = currentFileName?.trim().orEmpty()
+        return apkAssets.firstOrNull { asset ->
+            cleanCurrent.isEmpty() || !asset.fileName.equals(cleanCurrent, ignoreCase = true)
+        }
+    }
+
+    fun withSelectedApkAsset(asset: ReleaseApkAsset): GitHubReleaseInfo {
+        return copy(
+            apkDownloadUrl = asset.downloadUrl,
+            apkFileName = asset.fileName,
+            apkSizeBytes = asset.sizeBytes,
+            apkSha256 = asset.sha256,
+            selectedApkVariant = asset.variant
+        )
+    }
 }
 
 /**
  * Logika murni untuk normalisasi repositori GitHub, parsing JSON GitHub Releases API,
- * dan perbandingan versi SemVer tanpa ketergantungan framework Android atau org.json.
+ * seleksi varian APK yang kompatibel dengan tanda tangan terpasang, dan perbandingan versi SemVer
+ * tanpa ketergantungan framework Android atau org.json.
  */
 object AppUpdateEngine {
 
@@ -28,6 +62,38 @@ object AppUpdateEngine {
     const val DEFAULT_RELEASES_PAGE_URL = "https://github.com/adrnhvis/duitku/releases"
 
     private val SLUG_SEGMENT_REGEX = Regex("^[A-Za-z0-9_.-]+$")
+
+    fun inferApkVariant(fileName: String?): ApkBuildVariant {
+        val lower = fileName.orEmpty().trim().lowercase()
+        if (lower.isEmpty()) return ApkBuildVariant.UNKNOWN
+        return when {
+            lower.contains("-debug") ||
+                lower.contains("_debug") ||
+                lower.contains(".debug.") ||
+                lower.endsWith("debug.apk") -> ApkBuildVariant.DEBUG
+            lower.contains("-release") ||
+                lower.contains("_release") ||
+                lower.contains(".release.") ||
+                lower.endsWith("release.apk") -> ApkBuildVariant.RELEASE
+            else -> ApkBuildVariant.UNKNOWN
+        }
+    }
+
+    fun selectBestApkAsset(
+        assets: List<ReleaseApkAsset>,
+        preferDebugVariant: Boolean
+    ): ReleaseApkAsset? {
+        if (assets.isEmpty()) return null
+        return if (preferDebugVariant) {
+            assets.firstOrNull { it.variant == ApkBuildVariant.DEBUG }
+                ?: assets.firstOrNull { it.variant == ApkBuildVariant.UNKNOWN }
+                ?: assets.first()
+        } else {
+            assets.firstOrNull { it.variant == ApkBuildVariant.RELEASE }
+                ?: assets.firstOrNull { it.variant == ApkBuildVariant.UNKNOWN }
+                ?: assets.first()
+        }
+    }
 
     /**
      * Mengubah input berupa `owner/repo` atau URL GitHub penuh menjadi slug `owner/repo` yang bersih.
@@ -69,11 +135,14 @@ object AppUpdateEngine {
     /**
      * Mem-parse JSON respons endpoint `/repos/{owner}/{repo}/releases/latest`.
      */
-    fun parseGitHubReleaseJson(jsonString: String): GitHubReleaseInfo? {
+    fun parseGitHubReleaseJson(
+        jsonString: String,
+        preferDebugVariant: Boolean = false
+    ): GitHubReleaseInfo? {
         if (jsonString.isBlank()) return null
         return runCatching {
             val root = SimpleJsonParser(jsonString).parseValue() as? Map<*, *> ?: return null
-            parseReleaseMap(root)
+            parseReleaseMap(root, preferDebugVariant)
         }.getOrNull()
     }
 
@@ -81,20 +150,26 @@ object AppUpdateEngine {
      * Mem-parse JSON array respons endpoint `/repos/{owner}/{repo}/releases`,
      * mengambil rilis non-draft terbaru (termasuk pre-release jika belum ada rilis stabil).
      */
-    fun parseGitHubReleaseListJson(jsonString: String): GitHubReleaseInfo? {
+    fun parseGitHubReleaseListJson(
+        jsonString: String,
+        preferDebugVariant: Boolean = false
+    ): GitHubReleaseInfo? {
         if (jsonString.isBlank()) return null
         return runCatching {
             val entries = SimpleJsonParser(jsonString).parseValue() as? List<*> ?: return null
             for (item in entries) {
                 val map = item as? Map<*, *> ?: continue
-                val parsed = parseReleaseMap(map)
+                val parsed = parseReleaseMap(map, preferDebugVariant)
                 if (parsed != null) return@runCatching parsed
             }
             null
         }.getOrNull()
     }
 
-    private fun parseReleaseMap(root: Map<*, *>): GitHubReleaseInfo? {
+    private fun parseReleaseMap(
+        root: Map<*, *>,
+        preferDebugVariant: Boolean
+    ): GitHubReleaseInfo? {
         val tagName = (root["tag_name"] as? String)?.trim().orEmpty()
         val htmlUrl = (root["html_url"] as? String)?.trim().orEmpty()
         if (tagName.isEmpty() || htmlUrl.isEmpty()) return null
@@ -108,10 +183,7 @@ object AppUpdateEngine {
         val body = (root["body"] as? String)?.trim().orEmpty()
         val publishedAt = (root["published_at"] as? String)?.trim().orEmpty()
 
-        var apkUrl: String? = null
-        var apkName: String? = null
-        var apkSize: Long? = null
-        var apkDigestSha256: String? = null
+        val apkAssets = mutableListOf<ReleaseApkAsset>()
         var checksumAssetUrl: String? = null
         val assets = root["assets"] as? List<*>
         if (assets != null) {
@@ -121,16 +193,23 @@ object AppUpdateEngine {
                 val downloadUrl = (asset["browser_download_url"] as? String)?.trim().orEmpty()
                 if (!downloadUrl.startsWith("https://", ignoreCase = true)) continue
 
-                if (apkUrl == null && name.endsWith(".apk", ignoreCase = true)) {
-                    apkUrl = downloadUrl
-                    apkName = name
-                    apkSize = (asset["size"] as? Number)?.toLong()?.takeIf { it > 0L }
-                    apkDigestSha256 = normalizeSha256Hex(asset["digest"] as? String)
+                if (name.endsWith(".apk", ignoreCase = true)) {
+                    apkAssets.add(
+                        ReleaseApkAsset(
+                            fileName = name,
+                            downloadUrl = downloadUrl,
+                            sizeBytes = (asset["size"] as? Number)?.toLong()?.takeIf { it > 0L },
+                            sha256 = normalizeSha256Hex(asset["digest"] as? String),
+                            variant = inferApkVariant(name)
+                        )
+                    )
                 } else if (checksumAssetUrl == null && isSha256ChecksumFileName(name)) {
                     checksumAssetUrl = downloadUrl
                 }
             }
         }
+
+        val selectedApk = selectBestApkAsset(apkAssets, preferDebugVariant)
 
         return GitHubReleaseInfo(
             tagName = tagName,
@@ -138,13 +217,15 @@ object AppUpdateEngine {
             title = title,
             changelog = body,
             htmlUrl = htmlUrl,
-            apkDownloadUrl = apkUrl,
-            apkFileName = apkName,
+            apkDownloadUrl = selectedApk?.downloadUrl,
+            apkFileName = selectedApk?.fileName,
             publishedAt = publishedAt,
             isPreRelease = isPreRelease,
-            apkSizeBytes = apkSize,
-            apkSha256 = apkDigestSha256,
-            checksumAssetUrl = checksumAssetUrl
+            apkSizeBytes = selectedApk?.sizeBytes,
+            apkSha256 = selectedApk?.sha256,
+            checksumAssetUrl = checksumAssetUrl,
+            apkAssets = apkAssets,
+            selectedApkVariant = selectedApk?.variant ?: ApkBuildVariant.UNKNOWN
         )
     }
 
@@ -173,12 +254,13 @@ object AppUpdateEngine {
 
     /**
      * Mem-parse isi file `SHA256SUMS.txt` keluaran `sha256sum` dan mengambil hash SHA-256
-     * untuk nama berkas target (atau baris `.apk` / satu-satunya entri valid jika target null).
+     * untuk nama berkas target (atau baris `.apk` tunggal / satu-satunya entri valid jika target null).
      */
     fun parseSha256SumsText(content: String, targetFileName: String? = null): String? {
         if (content.isBlank()) return null
         val target = targetFileName?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         var apkFallbackHash: String? = null
+        var apkLineCount = 0
         var firstValidHash: String? = null
         var validLineCount = 0
 
@@ -198,8 +280,11 @@ object AppUpdateEngine {
 
             validLineCount++
             if (firstValidHash == null) firstValidHash = hash
-            if (apkFallbackHash == null && rawName.endsWith(".apk")) {
-                apkFallbackHash = hash
+            if (rawName.endsWith(".apk")) {
+                apkLineCount++
+                if (apkFallbackHash == null) {
+                    apkFallbackHash = hash
+                }
             }
             if (target != null && rawName == target) {
                 return hash
@@ -207,9 +292,9 @@ object AppUpdateEngine {
         }
 
         return when {
-            apkFallbackHash != null && target == null -> apkFallbackHash
-            apkFallbackHash != null -> apkFallbackHash
-            validLineCount == 1 -> firstValidHash
+            target == null && apkFallbackHash != null -> apkFallbackHash
+            target == null && validLineCount == 1 -> firstValidHash
+            target != null && apkLineCount == 1 -> apkFallbackHash
             else -> null
         }
     }

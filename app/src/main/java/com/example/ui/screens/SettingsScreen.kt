@@ -87,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.ai.AiApiFormat
 import com.example.domain.AllocationEngine
+import com.example.domain.ApkBuildVariant
 import com.example.domain.AppUpdateEngine
 import com.example.domain.model.CategoryLimitPeriod
 import com.example.domain.model.ExpenseTypeRole
@@ -1269,6 +1270,9 @@ fun SettingsScreen(
                                     Text(
                                         text = buildString {
                                             append("Tag: ${release.tagName}")
+                                            if (release.selectedApkVariant != ApkBuildVariant.UNKNOWN) {
+                                                append(" • Varian ${release.selectedApkVariant.label}")
+                                            }
                                             if (!release.apkFileName.isNullOrBlank()) {
                                                 append(" • ${release.apkFileName}")
                                             }
@@ -1280,6 +1284,24 @@ fun SettingsScreen(
                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
                                         color = sem.mutedText
                                     )
+                                    val releaseShortHash = AppUpdateEngine.formatShortSha256(release.apkSha256)
+                                    val hasMultipleVariants = release.apkAssets.map { it.variant }.distinct().size > 1
+                                    if (releaseShortHash.isNotBlank() || hasMultipleVariants) {
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = buildString {
+                                                if (hasMultipleVariants) {
+                                                    append("Otomatis cocok dengan tanda tangan terpasang")
+                                                }
+                                                if (releaseShortHash.isNotBlank()) {
+                                                    if (isNotEmpty()) append(" • ")
+                                                    append("SHA-256: $releaseShortHash")
+                                                }
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                            color = sem.mutedText
+                                        )
+                                    }
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Text(
                                         text = AppUpdateEngine.cleanChangelogSnippet(release.changelog),

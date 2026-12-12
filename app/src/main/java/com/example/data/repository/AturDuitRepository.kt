@@ -1200,6 +1200,35 @@ class AturDuitRepository(
 
     suspend fun getSnapshotOnce(): AppDataSnapshot = loadCurrentSnapshot()
 
+    suspend fun loadFullDataOnce(): FullBackupData {
+        val snapshot = loadCurrentSnapshot()
+        val rawTypes = dao.getExpenseTypesOnce().map { it.toDomain() }
+        val expenseTypes = if (rawTypes.isEmpty()) {
+            DailyExpenseEngine.defaultExpenseTypes()
+        } else {
+            DailyExpenseEngine.ensureRequiredExpenseTypes(rawTypes)
+        }
+        val rawCategories = dao.getExpenseCategoriesOnce().map { it.toDomain() }
+        val categories = if (rawCategories.isEmpty()) {
+            DailyExpenseEngine.defaultCategories()
+        } else {
+            DailyExpenseEngine.ensureRequiredCategories(rawCategories)
+        }
+        val settings = dao.getSettingsOnce()
+        return FullBackupData(
+            snapshot = snapshot,
+            reminders = dao.getRemindersOnce().map { it.toDomain() },
+            lastReminderCheckMillis = settings?.lastReminderCheckMillis ?: 0L,
+            dailyExpenses = dao.getDailyExpensesOnce().map { it.toDomain(expenseTypes) },
+            expenseCategories = categories,
+            dailyNotes = dao.getDailyNotesOnce().map { it.toDomain() },
+            recurringTemplates = dao.getRecurringTemplatesOnce().map { it.toDomain(expenseTypes) },
+            dailyCashCloses = dao.getDailyCashClosesOnce().map { it.toDomain() },
+            balanceTransfers = dao.getBalanceTransfersOnce().map { it.toDomain() },
+            expenseTypes = expenseTypes
+        )
+    }
+
     private suspend fun loadCurrentSnapshot(): AppDataSnapshot {
         val settings = dao.getSettingsOnce()
         if (settings == null) {

@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
@@ -13,14 +14,18 @@ import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.net.toUri
+import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 
 sealed interface AppUpdateArchiveCheckResult {
     data object Compatible : AppUpdateArchiveCheckResult
@@ -96,9 +101,7 @@ class AppUpdateInstallReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> {
                 AppUpdateInstallBus.publish(
                     AppUpdateInstallEvent.Conflict(
-                        statusMsg.ifBlank {
-                            "Paket APK bentrok atau tanda tangan berbeda dengan aplikasi yang terpasang."
-                        }
+                        AppUpdateInstaller.formatInstallConflictMessage(statusMsg)
                     )
                 )
             }
@@ -149,6 +152,53 @@ object AppUpdateInstaller {
             }
             context.startActivity(settingsIntent)
             true
+        }.getOrDefault(false)
+    }
+
+    fun formatInstallConflictMessage(rawStatusMessage: String?): String {
+        val raw = rawStatusMessage.orEmpty().trim()
+        return when {
+            raw.contains("UPDATE_INCOMPATIBLE", ignoreCase = true) ||
+                raw.contains("signatures do not match", ignoreCase = true) -> {
+                "Tanda tangan digital APK rilis berbeda dengan aplikasi yang terpasang di perangkat. Android menolak menimpa aplikasi jika sertifikat penandatanganannya tidak sama."
+            }
+            raw.contains("VERSION_DOWNGRADE", ignoreCase = true) -> {
+                "Versi atau nomor build APK yang dipasang lebih rendah daripada aplikasi yang sudah terpasang."
+            }
+            raw.isNotEmpty() -> {
+                "Pemasangan pembaruan tidak cocok dengan aplikasi yang sudah terpasang ($raw)."
+            }
+            else -> {
+                "Paket APK bentrok atau tanda tangan digitalnya berbeda dengan aplikasi yang terpasang."
+            }
+        }
+    }
+
+    fun isInstalledAppDebugSigned(context: Context): Boolean {
+        val isDebuggableFlag = runCatching {
+            (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        }.getOrDefault(false)
+        if (isDebuggableFlag || BuildConfig.DEBUG) return true
+
+        val installedInfo = readInstalledPackageInfo(context.packageManager, context.packageName)
+            ?: return false
+        return hasAndroidDebugCertificate(installedInfo)
+    }
+
+    private fun hasAndroidDebugCertificate(info: PackageInfo): Boolean {
+        val rawSignatures = extractRawSignatures(info)
+        if (rawSignatures.isEmpty()) return false
+        return runCatching {
+            val certFactory = CertificateFactory.getInstance("X.509")
+            rawSignatures.any { sig ->
+                val cert = ByteArrayInputStream(sig.toByteArray()).use { stream ->
+                    certFactory.generateCertificate(stream) as? X509Certificate
+                } ?: return@any false
+                val subject = cert.subjectX500Principal?.name.orEmpty()
+                val issuer = cert.issuerX500Principal?.name.orEmpty()
+                subject.contains("Android Debug", ignoreCase = true) ||
+                    issuer.contains("Android Debug", ignoreCase = true)
+            }
         }.getOrDefault(false)
     }
 
@@ -339,8 +389,8 @@ object AppUpdateInstaller {
         }.getOrNull()
     }
 
-    private fun extractCertSha256Set(info: PackageInfo): Set<String> {
-        val rawSignatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+    private fun extractRawSignatures(info: PackageInfo): Array<android.content.pm.Signature> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val signingInfo = info.signingInfo
             val modern = signingInfo?.apkContentsSigners
                 ?: signingInfo?.signingCertificateHistory
@@ -353,7 +403,12 @@ object AppUpdateInstaller {
         } else {
             @Suppress("DEPRECATION")
             info.signatures
-        } ?: return emptySet()
+        } ?: emptyArray()
+    }
+
+    private fun extractCertSha256Set(info: PackageInfo): Set<String> {
+        val rawSignatures = extractRawSignatures(info)
+        if (rawSignatures.isEmpty()) return emptySet()
 
         val digest = MessageDigest.getInstance("SHA-256")
         return rawSignatures.map { sig ->

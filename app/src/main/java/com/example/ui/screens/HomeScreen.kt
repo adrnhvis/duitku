@@ -74,6 +74,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.AllocationEngine
+import com.example.domain.ApkBuildVariant
 import com.example.domain.DailyExpenseEngine
 import com.example.domain.RecurringAndCashCloseEngine
 import com.example.domain.model.AllocationResult
@@ -287,10 +288,14 @@ fun HomeScreen(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = if (!release.apkDownloadUrl.isNullOrBlank()) {
-                                        "Versi baru siap diunduh dan dipasang langsung di aplikasi."
-                                    } else {
-                                        "Versi baru tersedia di halaman GitHub Releases."
+                                    text = when {
+                                        !release.apkDownloadUrl.isNullOrBlank() &&
+                                            release.selectedApkVariant != ApkBuildVariant.UNKNOWN ->
+                                            "Varian ${release.selectedApkVariant.label} siap diunduh dan dipasang langsung di aplikasi."
+                                        !release.apkDownloadUrl.isNullOrBlank() ->
+                                            "Versi baru siap diunduh dan dipasang langsung di aplikasi."
+                                        else ->
+                                            "Versi baru tersedia di halaman GitHub Releases."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = sem.mutedText
@@ -497,10 +502,11 @@ fun HomeScreen(
                                             .testTag("home_update_download_button")
                                     ) {
                                         Text(
-                                            if (!release.apkDownloadUrl.isNullOrBlank()) {
-                                                "Update Sekarang"
-                                            } else {
-                                                "Unduh di GitHub"
+                                            when {
+                                                downloadState is AppUpdateDownloadState.Error &&
+                                                    !release.apkDownloadUrl.isNullOrBlank() -> "Coba Unduh Ulang"
+                                                !release.apkDownloadUrl.isNullOrBlank() -> "Update Sekarang"
+                                                else -> "Unduh di GitHub"
                                             }
                                         )
                                     }
