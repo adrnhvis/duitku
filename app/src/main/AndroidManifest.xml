@@ -33,15 +33,62 @@
         <receiver
             android:name=".widget.AturDuitWidgetProvider"
             android:exported="true"
-            android:label="@string/app_name">
+            android:label="@string/widget_main_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.example.widget.ACTION_REFRESH" />
+                <action android:name="com.example.widget.ACTION_TOGGLE_PRIVACY" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/atur_duit_widget_info" />
         </receiver>
+
+        <receiver
+            android:name=".widget.AturDuitCompactWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_compact_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.widget.ACTION_REFRESH" />
+                <action android:name="com.example.widget.ACTION_TOGGLE_PRIVACY" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/atur_duit_compact_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.AturDuitPositionsWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_positions_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.widget.ACTION_REFRESH" />
+                <action android:name="com.example.widget.ACTION_TOGGLE_PRIVACY" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/atur_duit_positions_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.AturDuitRemindersWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_reminders_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.widget.ACTION_REFRESH" />
+                <action android:name="com.example.widget.ACTION_TOGGLE_PRIVACY" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/atur_duit_reminders_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.WidgetPinSuccessReceiver"
+            android:exported="false" />
 
         <receiver
             android:name=".update.AppUpdateInstallReceiver"

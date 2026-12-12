@@ -9,13 +9,29 @@
     <string name="ai_quick_expense_confirm_selected">Simpan Terpilih</string>
 
     <!-- Widget Layar Utama -->
-    <string name="widget_description">Lihat saldo Penyangga, Jajan, progres target hari ini, dan catat cepat masuk/keluar.</string>
+    <string name="widget_main_label">Atur Duit • Ringkasan Saldo</string>
+    <string name="widget_description">Lihat saldo Penyangga, Jajan, progres hari ini atau kekurangan Pos, sensor privasi, dan catat cepat masuk/keluar.</string>
+    <string name="widget_compact_label">Atur Duit • Ringkas &amp; AI</string>
+    <string name="widget_compact_desc">Widget ringkas 2×1 dengan saldo Jajan, tombol privasi, + Masuk, + Keluar, dan pintasan Catat AI.</string>
+    <string name="widget_positions_label">Atur Duit • Daftar Pos Prioritas</string>
+    <string name="widget_positions_desc">Pantau saldo, target, dan kekurangan hingga 4 Pos prioritas langsung dari layar utama.</string>
+    <string name="widget_reminders_label">Atur Duit • Tagihan &amp; Hutang</string>
+    <string name="widget_reminders_desc">Lihat hingga 3 tagihan, tugas, atau hutang-piutang terdekat yang belum selesai.</string>
+
     <string name="widget_loading_subtitle">Hari ini</string>
     <string name="widget_loading_progress">Memuat progres target hari ini…</string>
     <string name="widget_label_buffer">Dana Penyangga</string>
     <string name="widget_label_jajan">Saldo Jajan</string>
     <string name="widget_zero_rupiah">Rp 0</string>
     <string name="widget_refresh_cd">Segarkan saldo widget</string>
+    <string name="widget_privacy_cd">Sembunyikan atau tampilkan saldo</string>
     <string name="widget_action_quick_income">+ Masuk</string>
     <string name="widget_action_quick_expense">+ Keluar</string>
+    <string name="widget_action_quick_ai">AI</string>
+    <string name="widget_action_quick_ai_cd">Catat pengeluaran cepat dengan AI</string>
+
+    <string name="widget_positions_title">Pos Prioritas</string>
+    <string name="widget_positions_empty">Belum ada Pos prioritas. Ketuk untuk menambah Pos.</string>
+    <string name="widget_reminders_title">Tagihan &amp; Hutang</string>
+    <string name="widget_reminders_empty">Tidak ada tagihan atau hutang aktif. Ketuk untuk lihat tugas.</string>
 </resources>

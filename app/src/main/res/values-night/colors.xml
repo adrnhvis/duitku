@@ -7,6 +7,8 @@
     <color name="widget_text_secondary">#FF94A3B8</color>
     <color name="widget_accent_green">#FF4ADE80</color>
     <color name="widget_accent_amber">#FFFBBF24</color>
+    <color name="widget_accent_red">#FFF87171</color>
+    <color name="widget_accent_blue">#FF38BDF8</color>
     <color name="widget_btn_primary_bg">#FF16A34A</color>
     <color name="widget_btn_primary_text">#FFFFFFFF</color>
     <color name="widget_btn_secondary_bg">#FF1E293B</color>

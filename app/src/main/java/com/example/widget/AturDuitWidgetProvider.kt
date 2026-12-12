@@ -1,21 +1,12 @@
 package com.example.widget
 
-import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
-import com.example.MainActivity
 import com.example.R
-import com.example.data.local.AppDatabase
-import com.example.data.repository.AturDuitRepository
 import com.example.domain.AllocationEngine
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 
 class AturDuitWidgetProvider : AppWidgetProvider() {
 
@@ -24,52 +15,31 @@ class AturDuitWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
-        if (appWidgetIds.isEmpty()) return
-        val appContext = context.applicationContext
-        renderWidgets(appContext, appWidgetManager, appWidgetIds)
-
-        val cached = WidgetSnapshotCache.readCachedDisplay(appContext)
-        if (!cached.hasData || cached.todayDateIso != AllocationEngine.todayIso()) {
-            refreshFromDatabaseAsync(appContext, appWidgetIds)
-        }
+        AturDuitWidgetSupport.handleOnUpdate(
+            context = context,
+            appWidgetManager = appWidgetManager,
+            appWidgetIds = appWidgetIds,
+            receiver = this,
+            renderBlock = ::renderWidgets
+        )
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        if (intent.action == ACTION_REFRESH) {
-            val appContext = context.applicationContext
-            val manager = AppWidgetManager.getInstance(appContext)
-            val ids = manager.getAppWidgetIds(ComponentName(appContext, AturDuitWidgetProvider::class.java))
-            if (ids.isNotEmpty()) {
-                refreshFromDatabaseAsync(appContext, ids)
-            }
-        }
-    }
-
-    private fun refreshFromDatabaseAsync(context: Context, widgetIds: IntArray) {
-        val pendingResult = goAsync()
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            try {
-                val repo = AturDuitRepository(AppDatabase.getInstance(context))
-                val snapshot = repo.getSnapshotOnce()
-                WidgetSnapshotCache.saveSnapshot(context, snapshot)
-                val manager = AppWidgetManager.getInstance(context)
-                renderWidgets(context, manager, widgetIds)
-            } catch (_: Exception) {
-                val manager = AppWidgetManager.getInstance(context)
-                renderWidgets(context, manager, widgetIds)
-            } finally {
-                pendingResult.finish()
-            }
-        }
+        AturDuitWidgetSupport.handleActionBroadcast(context, intent, this)
     }
 
     companion object {
-        const val ACTION_REFRESH = "com.example.widget.ACTION_REFRESH"
-        const val EXTRA_WIDGET_ACTION = "extra_widget_action"
-        const val LAUNCH_HOME = "open_home"
-        const val LAUNCH_QUICK_INCOME = "quick_income"
-        const val LAUNCH_QUICK_EXPENSE = "quick_expense"
+        const val ACTION_REFRESH = AturDuitWidgetSupport.ACTION_REFRESH
+        const val ACTION_TOGGLE_PRIVACY = AturDuitWidgetSupport.ACTION_TOGGLE_PRIVACY
+        const val EXTRA_WIDGET_ACTION = AturDuitWidgetSupport.EXTRA_WIDGET_ACTION
+        const val LAUNCH_HOME = AturDuitWidgetSupport.LAUNCH_HOME
+        const val LAUNCH_QUICK_INCOME = AturDuitWidgetSupport.LAUNCH_QUICK_INCOME
+        const val LAUNCH_QUICK_EXPENSE = AturDuitWidgetSupport.LAUNCH_QUICK_EXPENSE
+        const val LAUNCH_QUICK_AI = AturDuitWidgetSupport.LAUNCH_QUICK_AI
+        const val LAUNCH_POSITIONS = AturDuitWidgetSupport.LAUNCH_POSITIONS
+        const val LAUNCH_REMINDERS = AturDuitWidgetSupport.LAUNCH_REMINDERS
+        const val LAUNCH_DEBTS = AturDuitWidgetSupport.LAUNCH_DEBTS
 
         fun renderWidgets(
             context: Context,
@@ -79,86 +49,89 @@ class AturDuitWidgetProvider : AppWidgetProvider() {
             val todayIso = AllocationEngine.todayIso()
             val display = WidgetSnapshotCache.readCachedDisplay(context, todayIso)
             val friendlyDate = AllocationEngine.formatFriendlyDate(todayIso)
+            val palette = AturDuitWidgetSupport.resolvePalette(context, display.widgetThemeMode)
+            val hidden = display.isBalanceHidden
 
-            val progressText = when {
+            val summaryText = when {
                 !display.hasData -> "Ketuk segarkan untuk memuat saldo"
+                display.mainSummaryStyle == WidgetMainSummaryStyle.POS_SHORTFALL -> {
+                    if (display.totalPosShortfall <= 0L) {
+                        "Semua Pos prioritas aman (kurang Rp 0)"
+                    } else {
+                        "Total kekurangan Pos ${WidgetDisplayEngine.formatMoney(display.totalPosShortfall, hidden)}"
+                    }
+                }
                 display.totalTarget <= 0L && display.todayIncome <= 0L ->
                     "Hari ini belum ada pemasukan"
                 display.totalTarget <= 0L ->
-                    "Masuk hari ini ${AllocationEngine.formatRupiah(display.todayIncome)}"
+                    "Masuk hari ini ${WidgetDisplayEngine.formatMoney(display.todayIncome, hidden)}"
                 display.todayIncome <= 0L ->
-                    "Target harian ${AllocationEngine.formatRupiah(display.totalTarget)} • Belum dicatat"
+                    "Target harian ${WidgetDisplayEngine.formatMoney(display.totalTarget, hidden)} • Belum dicatat"
                 display.todayIncome >= display.totalTarget ->
-                    "Hari ini ${AllocationEngine.formatRupiah(display.todayIncome)} • Target terpenuhi"
+                    "Hari ini ${WidgetDisplayEngine.formatMoney(display.todayIncome, hidden)} • Target terpenuhi"
                 else -> {
                     val kur = display.totalTarget - display.todayIncome
-                    "Hari ini ${AllocationEngine.formatRupiah(display.todayIncome)} • Kurang ${AllocationEngine.formatRupiah(kur)}"
+                    "Hari ini ${WidgetDisplayEngine.formatMoney(display.todayIncome, hidden)} • Kurang ${WidgetDisplayEngine.formatMoney(kur, hidden)}"
                 }
             }
 
             appWidgetIds.forEach { widgetId ->
                 val views = RemoteViews(context.packageName, R.layout.widget_atur_duit)
+
+                views.setInt(R.id.widget_root_container, "setBackgroundResource", palette.cardBgRes)
+                views.setInt(R.id.widget_buffer_card, "setBackgroundResource", palette.pillBgRes)
+                views.setInt(R.id.widget_jajan_card, "setBackgroundResource", palette.pillBgRes)
+                views.setInt(R.id.widget_btn_quick_income, "setBackgroundResource", palette.primaryBtnBgRes)
+                views.setInt(R.id.widget_btn_quick_expense, "setBackgroundResource", palette.secondaryBtnBgRes)
+
+                views.setTextColor(R.id.widget_title_text, palette.textPrimary)
+                views.setTextColor(R.id.widget_subtitle_text, palette.textSecondary)
+                views.setTextColor(R.id.widget_buffer_label, palette.textSecondary)
+                views.setTextColor(R.id.widget_jajan_label, palette.textSecondary)
+                views.setTextColor(R.id.widget_buffer_balance, palette.accentGreen)
+                views.setTextColor(R.id.widget_jajan_balance, palette.accentAmber)
+                views.setTextColor(R.id.widget_today_progress_text, palette.textSecondary)
+                views.setTextColor(R.id.widget_btn_quick_income, palette.primaryBtnText)
+                views.setTextColor(R.id.widget_btn_quick_expense, palette.secondaryBtnText)
+
                 views.setTextViewText(R.id.widget_subtitle_text, friendlyDate)
                 views.setTextViewText(
                     R.id.widget_buffer_balance,
-                    AllocationEngine.formatRupiah(display.bufferBalance)
+                    WidgetDisplayEngine.formatMoney(display.bufferBalance, hidden)
                 )
                 views.setTextViewText(
                     R.id.widget_jajan_balance,
-                    AllocationEngine.formatRupiah(display.jajanBalance)
+                    WidgetDisplayEngine.formatMoney(display.jajanBalance, hidden)
                 )
-                views.setTextViewText(R.id.widget_today_progress_text, progressText)
+                views.setTextViewText(R.id.widget_today_progress_text, summaryText)
+
+                AturDuitWidgetSupport.applyPrivacyAndRefreshButtons(
+                    views = views,
+                    privacyBtnId = R.id.widget_privacy_btn,
+                    refreshBtnId = R.id.widget_refresh_btn,
+                    isHidden = hidden,
+                    palette = palette,
+                    providerClass = AturDuitWidgetProvider::class.java,
+                    context = context,
+                    privacyRequestCode = 105,
+                    refreshRequestCode = 104
+                )
 
                 views.setOnClickPendingIntent(
                     R.id.widget_root_container,
-                    buildLaunchPendingIntent(context, requestCode = 101, action = LAUNCH_HOME)
+                    AturDuitWidgetSupport.buildLaunchPendingIntent(context, requestCode = 101, action = LAUNCH_HOME)
                 )
                 views.setOnClickPendingIntent(
                     R.id.widget_btn_quick_income,
-                    buildLaunchPendingIntent(context, requestCode = 102, action = LAUNCH_QUICK_INCOME)
+                    AturDuitWidgetSupport.buildLaunchPendingIntent(context, requestCode = 102, action = LAUNCH_QUICK_INCOME)
                 )
                 views.setOnClickPendingIntent(
                     R.id.widget_btn_quick_expense,
-                    buildLaunchPendingIntent(context, requestCode = 103, action = LAUNCH_QUICK_EXPENSE)
-                )
-                views.setOnClickPendingIntent(
-                    R.id.widget_refresh_btn,
-                    buildRefreshPendingIntent(context)
+                    AturDuitWidgetSupport.buildLaunchPendingIntent(context, requestCode = 103, action = LAUNCH_QUICK_EXPENSE)
                 )
 
                 appWidgetManager.updateAppWidget(widgetId, views)
             }
-        }
-
-        private fun buildLaunchPendingIntent(
-            context: Context,
-            requestCode: Int,
-            action: String
-        ): PendingIntent {
-            val intent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP
-                putExtra(EXTRA_WIDGET_ACTION, action)
-            }
-            return PendingIntent.getActivity(
-                context,
-                requestCode,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-        }
-
-        private fun buildRefreshPendingIntent(context: Context): PendingIntent {
-            val intent = Intent(context, AturDuitWidgetProvider::class.java).apply {
-                action = ACTION_REFRESH
-            }
-            return PendingIntent.getBroadcast(
-                context,
-                104,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
         }
     }
 }

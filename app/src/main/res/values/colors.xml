@@ -7,8 +7,40 @@
     <color name="widget_text_secondary">#FF475569</color>
     <color name="widget_accent_green">#FF15803D</color>
     <color name="widget_accent_amber">#FFB45309</color>
+    <color name="widget_accent_red">#FFDC2626</color>
+    <color name="widget_accent_blue">#FF0284C7</color>
     <color name="widget_btn_primary_bg">#FF14532D</color>
     <color name="widget_btn_primary_text">#FFFFFFFF</color>
     <color name="widget_btn_secondary_bg">#FFE2E8F0</color>
     <color name="widget_btn_secondary_text">#FF0F172A</color>
+
+    <!-- Static Light Theme Tokens (used when WidgetThemeMode.LIGHT is forced) -->
+    <color name="widget_light_bg">#FFFFFFFF</color>
+    <color name="widget_light_stroke">#FFE2E8F0</color>
+    <color name="widget_light_pill_bg">#FFF1F5F9</color>
+    <color name="widget_light_text_primary">#FF0F172A</color>
+    <color name="widget_light_text_secondary">#FF475569</color>
+    <color name="widget_light_accent_green">#FF15803D</color>
+    <color name="widget_light_accent_amber">#FFB45309</color>
+    <color name="widget_light_accent_red">#FFDC2626</color>
+    <color name="widget_light_accent_blue">#FF0284C7</color>
+    <color name="widget_light_btn_primary_bg">#FF14532D</color>
+    <color name="widget_light_btn_primary_text">#FFFFFFFF</color>
+    <color name="widget_light_btn_secondary_bg">#FFE2E8F0</color>
+    <color name="widget_light_btn_secondary_text">#FF0F172A</color>
+
+    <!-- Static Dark Theme Tokens (used when WidgetThemeMode.DARK is forced) -->
+    <color name="widget_dark_bg">#FF131B2E</color>
+    <color name="widget_dark_stroke">#FF24324D</color>
+    <color name="widget_dark_pill_bg">#FF1E293B</color>
+    <color name="widget_dark_text_primary">#FFF8FAFC</color>
+    <color name="widget_dark_text_secondary">#FF94A3B8</color>
+    <color name="widget_dark_accent_green">#FF4ADE80</color>
+    <color name="widget_dark_accent_amber">#FFFBBF24</color>
+    <color name="widget_dark_accent_red">#FFF87171</color>
+    <color name="widget_dark_accent_blue">#FF38BDF8</color>
+    <color name="widget_dark_btn_primary_bg">#FF16A34A</color>
+    <color name="widget_dark_btn_primary_text">#FFFFFFFF</color>
+    <color name="widget_dark_btn_secondary_bg">#FF1E293B</color>
+    <color name="widget_dark_btn_secondary_text">#FFF8FAFC</color>
 </resources>

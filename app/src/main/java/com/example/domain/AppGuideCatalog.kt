@@ -25,7 +25,8 @@ enum class GuideActionRoute(
     REPORTS("Buka Laporan"),
     BACKUP("Buka Cadangan Data"),
     APP_UPDATE("Buka Pembaruan Aplikasi"),
-    SECURITY("Buka Keamanan PIN")
+    SECURITY("Buka Keamanan PIN"),
+    WIDGETS("Buka Pengaturan Widget")
 }
 
 data class GuideStep(
@@ -379,28 +380,28 @@ object AppGuideCatalog {
             id = "home_widget",
             category = GuideCategory.REPORT_SYSTEM,
             badge = "Baru v2.0",
-            title = "Widget Layar Utama Android & Catat Cepat",
-            summary = "Pasang widget Atur Duit di layar utama HP untuk memantau saldo Penyangga, Jajan, progres target hari ini, dan pintasan masuk/keluar.",
+            title = "Widget Layar Utama, Mode Privasi & Pasang Cepat",
+            summary = "Pilih 4 ukuran widget (Utama 4×2, Ringkas + AI 2×1, Daftar Pos 4×3, Tagihan & Hutang 4×2) lengkap dengan tombol mata sensor saldo.",
             steps = listOf(
                 GuideStep(
                     number = 1,
-                    title = "Tambahkan widget dari layar utama Android",
-                    detail = "Tekan dan tahan area kosong di layar utama HP Anda, pilih menu Widget, lalu cari Atur Duit dan seret ke layar utama."
+                    title = "Pasang langsung dari Pengaturan → Widget",
+                    detail = "Buka menu samping → Widget Layar Utama, lalu ketuk Pasang ke Layar Utama pada jenis widget yang Anda inginkan."
                 ),
                 GuideStep(
                     number = 2,
-                    title = "Pantau saldo & segarkan langsung",
-                    detail = "Widget menampilkan Dana Penyangga, Saldo Jajan, dan progres target hari ini serta otomatis diperbarui setiap kali transaksi disimpan."
+                    title = "Atur tema & info ringkas widget",
+                    detail = "Pilih tema Ikuti Sistem, Terang, atau Gelap serta tampilan ringkas Target Hari Ini atau Kekurangan Pos di Widget Utama."
                 ),
                 GuideStep(
                     number = 3,
-                    title = "Gunakan tombol + Masuk atau + Keluar",
-                    detail = "Ketuk + Masuk untuk langsung membuka Beranda hari ini, atau + Keluar untuk langsung membuka formulir pengeluaran (melewati kunci PIN jika aktif)."
+                    title = "Sembunyikan saldo dengan tombol mata",
+                    detail = "Ketuk ikon mata langsung di pojok atas widget kapan saja untuk menyamarkan atau menampilkan kembali nominal rupiah di layar utama."
                 )
             ),
-            tip = "Jika Anda mengubah data lewat pencadangan atau ganti hari, ketuk ikon segarkan di pojok kanan atas widget untuk memuat ulang saldo terbaru.",
-            keywords = listOf("widget", "layar utama", "homescreen", "pintasan", "catat cepat", "saldo", "penyangga", "jajan"),
-            actionRoute = GuideActionRoute.HOME
+            tip = "Widget Ringkas 2×1 menyediakan pintasan langsung ke + Masuk, + Keluar, dan Catat AI tanpa membuka beranda terlebih dahulu.",
+            keywords = listOf("widget", "layar utama", "homescreen", "pintasan", "catat cepat", "saldo", "penyangga", "jajan", "privasi", "sensor", "pos", "tagihan"),
+            actionRoute = GuideActionRoute.WIDGETS
         ),
         GuideTopic(
             id = "security_and_update",

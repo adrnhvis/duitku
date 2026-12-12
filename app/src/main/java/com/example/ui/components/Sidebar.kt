@@ -48,6 +48,7 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PointOfSale
 import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -304,6 +305,7 @@ private fun SidebarContent(
             Triple(SettingsSection.Finance, Icons.Outlined.AccountBalanceWallet, "sidebar_item_finance"),
             Triple(SettingsSection.Categories, Icons.Outlined.Category, "sidebar_item_categories"),
             Triple(SettingsSection.Notifications, Icons.Outlined.NotificationsActive, "sidebar_item_notifications"),
+            Triple(SettingsSection.Widgets, Icons.Outlined.Widgets, "sidebar_item_widgets"),
             Triple(SettingsSection.Security, Icons.Outlined.Lock, "sidebar_item_security"),
             Triple(SettingsSection.Backup, Icons.Outlined.Backup, "sidebar_item_backup"),
             Triple(SettingsSection.AppUpdate, Icons.Outlined.SystemUpdate, "sidebar_item_app_update"),

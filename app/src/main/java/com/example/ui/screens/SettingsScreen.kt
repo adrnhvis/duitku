@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.Info
@@ -48,6 +49,9 @@ import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -105,6 +109,9 @@ import com.example.ui.viewmodel.AturDuitUiState
 import com.example.ui.viewmodel.SettingsSection
 import com.example.update.AppUpdateDownloadState
 import com.example.update.AppUpdateStatus
+import com.example.widget.WidgetMainSummaryStyle
+import com.example.widget.WidgetThemeMode
+import com.example.widget.WidgetVariant
 import kotlin.math.roundToInt
 
 /**
@@ -148,6 +155,11 @@ fun SettingsScreen(
     onInstallReadyUpdate: () -> Unit = {},
     onClearDownloadedUpdate: () -> Unit = {},
     onOpenUpdateDownload: (String) -> Unit = {},
+    onToggleWidgetPrivacy: (Boolean) -> Unit = {},
+    onSelectWidgetThemeMode: (WidgetThemeMode) -> Unit = {},
+    onSelectWidgetSummaryStyle: (WidgetMainSummaryStyle) -> Unit = {},
+    onRefreshAllWidgets: () -> Unit = {},
+    onRequestPinWidget: (WidgetVariant) -> Boolean = { false },
     onResetAllData: () -> Unit,
     onRunBuiltInTests: () -> Unit,
     modifier: Modifier = Modifier
@@ -162,6 +174,7 @@ fun SettingsScreen(
     var showDisableLockDialog by remember { mutableStateOf(false) }
     var showChangePinDialog by remember { mutableStateOf(false) }
     var advancedExpanded by remember { mutableStateOf(true) }
+    var manualPinFallbackVariant by remember { mutableStateOf<WidgetVariant?>(null) }
 
     var targetInput by remember(uiState.snapshot.totalTarget) {
         mutableStateOf(uiState.snapshot.totalTarget.toString())
@@ -211,6 +224,30 @@ fun SettingsScreen(
             onConfirmReset = {
                 onResetAllData()
                 showResetConfirm = false
+            }
+        )
+    }
+
+    manualPinFallbackVariant?.let { fallbackVariant ->
+        AlertDialog(
+            onDismissRequest = { manualPinFallbackVariant = null },
+            title = { Text("Pasang ${fallbackVariant.title} Secara Manual") },
+            text = {
+                Text(
+                    "Peluncur (launcher) bawaan perangkat ini tidak mendukung pemasangan otomatis dari dalam aplikasi.\n\n" +
+                        "Cara pasang manual:\n" +
+                        "1. Tekan dan tahan area kosong di layar utama HP.\n" +
+                        "2. Ketuk menu Widget.\n" +
+                        "3. Cari \"Atur Duit\" lalu pilih ${fallbackVariant.title} (${fallbackVariant.sizeBadge}) dan seret ke layar utama."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { manualPinFallbackVariant = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Mengerti")
+                }
             }
         )
     }
@@ -555,6 +592,230 @@ fun SettingsScreen(
                 SettingsFootnote(
                     text = "Pengingat terlewat tetap muncul otomatis saat aplikasi dibuka.",
                     modifier = Modifier.testTag("notification_settings_footnote")
+                )
+            }
+        }
+
+        // 3b. WIDGET LAYAR UTAMA
+        if (section == SettingsSection.Widgets) {
+            item(key = "settings_widgets_controls") {
+                val widgetState = uiState.widgetSettings
+                SettingsGroupHeader("TAMPILAN & PRIVASI WIDGET")
+                Spacer(modifier = Modifier.height(8.dp))
+                SectionCard(modifier = Modifier.testTag("widget_controls_card")) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = if (widgetState.isBalanceHidden) {
+                                    Icons.Rounded.VisibilityOff
+                                } else {
+                                    Icons.Rounded.Visibility
+                                },
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = "Sembunyikan Saldo di Widget",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Text(
+                                    text = "Tampilkan Rp •••••• dan sinkron dengan ikon mata di widget",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = sem.mutedText
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = widgetState.isBalanceHidden,
+                            onCheckedChange = onToggleWidgetPrivacy,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedThumbColor = Color.White,
+                                uncheckedTrackColor = if (isDark) Color(0xFF475569) else Color(0xFFCBD5E1),
+                                uncheckedBorderColor = if (isDark) Color(0xFF64748B) else Color(0xFF94A3B8)
+                            ),
+                            modifier = Modifier.testTag("widget_privacy_switch")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    HorizontalDivider(color = sem.cardBorder.copy(alpha = 0.7f))
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Text(
+                        text = "Tema Widget",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    WidgetThemeMode.entries.forEach { mode ->
+                        val selected = widgetState.themeMode == mode
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(MaterialTheme.shapes.small)
+                                .clickable(role = Role.RadioButton) { onSelectWidgetThemeMode(mode) }
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                .testTag("widget_theme_${mode.key}"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = selected, onClick = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = sem.cardBorder.copy(alpha = 0.7f))
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Text(
+                        text = "Info Ringkas Widget Utama",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    WidgetMainSummaryStyle.entries.forEach { style ->
+                        val selected = widgetState.mainSummaryStyle == style
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(MaterialTheme.shapes.small)
+                                .clickable(role = Role.RadioButton) { onSelectWidgetSummaryStyle(style) }
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                .testTag("widget_summary_${style.key}"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = selected, onClick = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = style.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedButton(
+                        onClick = onRefreshAllWidgets,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("widget_refresh_all_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Segarkan Semua Widget")
+                    }
+                }
+            }
+
+            item(key = "settings_widgets_list_header") {
+                SettingsGroupHeader("PILIH & PASANG WIDGET")
+            }
+
+            WidgetVariant.entries.forEach { variant ->
+                item(key = "settings_widget_card_${variant.id}") {
+                    val count = uiState.widgetSettings.installedCounts[variant] ?: 0
+                    SectionCard(modifier = Modifier.testTag("widget_variant_card_${variant.id}")) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = variant.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.dp, sem.cardBorder)
+                                ) {
+                                    Text(
+                                        text = variant.sizeBadge,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            StatusPillBadge(
+                                text = if (count > 0) "Terpasang ($count)" else "Belum dipasang",
+                                isSuccess = count > 0
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = variant.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = sem.mutedText
+                        )
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = {
+                                val launched = onRequestPinWidget(variant)
+                                if (!launched) {
+                                    manualPinFallbackVariant = variant
+                                }
+                            },
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("pin_widget_button_${variant.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.AddToHomeScreen,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Pasang ke Layar Utama")
+                        }
+                    }
+                }
+            }
+
+            item(key = "settings_widgets_footnote") {
+                SettingsFootnote(
+                    text = "Ketuk ikon mata di widget mana pun untuk menyembunyikan saldo secara instan. Jika peluncur HP membatasi pemasangan otomatis, tambahkan widget lewat menu Widget layar utama."
                 )
             }
         }

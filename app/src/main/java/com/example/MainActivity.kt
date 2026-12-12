@@ -165,6 +165,7 @@ import com.example.update.AppUpdateDownloadState
 import com.example.update.AppUpdateInstaller
 import com.example.update.AppUpdateStatus
 import com.example.update.GitHubAppUpdateChecker
+import com.example.widget.AndroidWidgetPlatformCoordinator
 import com.example.widget.AturDuitWidgetProvider
 import com.example.widget.WidgetSnapshotCache
 
@@ -211,6 +212,7 @@ class MainActivity : ComponentActivity() {
         val appUpdateStorage = AndroidAppUpdateStorage(applicationContext)
         val appUpdateChecker = GitHubAppUpdateChecker()
         val appUpdateDownloader = AndroidAppUpdateDownloader(applicationContext)
+        val widgetCoordinator = AndroidWidgetPlatformCoordinator(applicationContext)
 
         setContent {
             val viewModel: AturDuitViewModel = viewModel(
@@ -226,8 +228,12 @@ class MainActivity : ComponentActivity() {
                     appUpdateChecker = appUpdateChecker,
                     appUpdateDownloader = appUpdateDownloader,
                     onSnapshotSynced = { snapshot ->
-                        WidgetSnapshotCache.saveAndNotifyWidgets(applicationContext, snapshot)
-                    }
+                        WidgetSnapshotCache.saveAndNotifySnapshot(applicationContext, snapshot)
+                    },
+                    onRemindersSynced = { reminders ->
+                        WidgetSnapshotCache.saveAndNotifyReminders(applicationContext, reminders)
+                    },
+                    widgetCoordinator = widgetCoordinator
                 )
             )
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -469,6 +475,7 @@ fun AturDuitApp(
                 Lifecycle.Event.ON_RESUME -> {
                     isActivityResumed = true
                     viewModel.refreshNotificationPermission()
+                    viewModel.refreshWidgetSettings()
                     if (AppUpdateInstaller.canRequestPackageInstalls(context)) {
                         val resumePath = viewModel.consumePendingInstallIfReady()
                         if (resumePath != null) {
@@ -1093,6 +1100,7 @@ fun AturDuitApp(
                                                     GuideActionRoute.BACKUP -> viewModel.navigateToSidebar(AppDestination.Settings(SettingsSection.Backup))
                                                     GuideActionRoute.APP_UPDATE -> viewModel.navigateToSidebar(AppDestination.Settings(SettingsSection.AppUpdate))
                                                     GuideActionRoute.SECURITY -> viewModel.navigateToSidebar(AppDestination.Settings(SettingsSection.Security))
+                                                    GuideActionRoute.WIDGETS -> viewModel.navigateToSidebar(AppDestination.Settings(SettingsSection.Widgets))
                                                 }
                                             },
                                             onReplayOnboarding = {
@@ -1162,6 +1170,11 @@ fun AturDuitApp(
                                                     viewModel.notifyMessage(msg)
                                                 }
                                             },
+                                            onToggleWidgetPrivacy = viewModel::setWidgetBalanceHidden,
+                                            onSelectWidgetThemeMode = viewModel::setWidgetThemeMode,
+                                            onSelectWidgetSummaryStyle = viewModel::setWidgetMainSummaryStyle,
+                                            onRefreshAllWidgets = viewModel::refreshAllHomeWidgets,
+                                            onRequestPinWidget = viewModel::requestPinHomeWidget,
                                             onResetAllData = viewModel::resetAllData,
                                             onRunBuiltInTests = viewModel::runBuiltInTests
                                         )

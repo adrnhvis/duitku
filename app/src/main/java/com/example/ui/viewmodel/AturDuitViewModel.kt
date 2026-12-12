@@ -84,6 +84,15 @@ import com.example.update.AppUpdateStorage
 import com.example.update.GitHubAppUpdateChecker
 import com.example.update.InMemoryAppUpdateStorage
 import com.example.update.NoOpAppUpdateDownloader
+import com.example.widget.AturDuitWidgetSupport
+import com.example.widget.NoOpWidgetPlatformCoordinator
+import com.example.widget.WidgetMainSummaryStyle
+import com.example.widget.WidgetPinSuccessBus
+import com.example.widget.WidgetPlatformCoordinator
+import com.example.widget.WidgetSettingsBus
+import com.example.widget.WidgetSettingsUiState
+import com.example.widget.WidgetThemeMode
+import com.example.widget.WidgetVariant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -119,6 +128,7 @@ enum class SettingsSection(val title: String) {
     Finance("Keuangan"),
     Categories("Kategori Pengeluaran"),
     Notifications("Notifikasi"),
+    Widgets("Widget Layar Utama"),
     Security("Keamanan"),
     Backup("Cadangan Data"),
     AppUpdate("Pembaruan Aplikasi"),
@@ -260,6 +270,7 @@ data class AturDuitUiState(
     val selectedCalendarMonthIso: String = CashflowCalendarEngine.currentMonthIso(),
     val selectedCalendarDateIso: String = AllocationEngine.todayIso(),
     val quickExpenseTriggerToken: Long = 0L,
+    val widgetSettings: WidgetSettingsUiState = WidgetSettingsUiState(),
     // Penanda transaksi mutasi data sedang berjalan (mencegah eksekusi ganda)
     val isProcessingTransaction: Boolean = false
 ) {
@@ -318,7 +329,9 @@ class AturDuitViewModel(
     private val apkSha256Computer: (path: String) -> String? = { path ->
         AppUpdateIntegrityVerifier.computeFileSha256Hex(path)
     },
-    private val onSnapshotSynced: (AppDataSnapshot) -> Unit = {}
+    private val onSnapshotSynced: (AppDataSnapshot) -> Unit = {},
+    private val onRemindersSynced: (List<ReminderItem>) -> Unit = {},
+    private val widgetCoordinator: WidgetPlatformCoordinator = NoOpWidgetPlatformCoordinator()
 ) : ViewModel() {
 
     private val initialLockState = appLockService.loadInitialState()
@@ -357,7 +370,8 @@ class AturDuitViewModel(
             aiConfig = aiConfigStorage.loadConfig(),
             appUpdateConfig = initialRestoredUpdate.config,
             appUpdateStatus = initialRestoredUpdate.status,
-            appUpdateDownloadState = initialRestoredUpdate.downloadState
+            appUpdateDownloadState = initialRestoredUpdate.downloadState,
+            widgetSettings = widgetCoordinator.readSettings()
         )
     )
     val uiState: StateFlow<AturDuitUiState> = _uiState.asStateFlow()
@@ -400,6 +414,19 @@ class AturDuitViewModel(
         viewModelScope.launch {
             AppUpdateInstallBus.events.collect { installEvent ->
                 handleAppUpdateInstallEvent(installEvent)
+            }
+        }
+
+        viewModelScope.launch {
+            WidgetSettingsBus.events.collect {
+                refreshWidgetSettings()
+            }
+        }
+
+        viewModelScope.launch {
+            WidgetPinSuccessBus.events.collect { widgetTitle ->
+                refreshWidgetSettings()
+                emitMessage("$widgetTitle berhasil ditambahkan ke layar utama.")
             }
         }
 
@@ -489,6 +516,7 @@ class AturDuitViewModel(
                 _uiState.update { state ->
                     state.copy(reminders = reminders)
                 }
+                onRemindersSynced(reminders)
             }
         }
 
@@ -1267,14 +1295,26 @@ class AturDuitViewModel(
     private fun applyWidgetLaunchAction(action: String) {
         onUserInteraction()
         when (action) {
-            "quick_income" -> {
+            AturDuitWidgetSupport.LAUNCH_QUICK_INCOME -> {
                 _uiState.update { it.copy(selectedDateIso = AllocationEngine.todayIso()) }
                 selectTab(AppTab.Home)
             }
-            "quick_expense" -> {
+            AturDuitWidgetSupport.LAUNCH_QUICK_EXPENSE -> {
                 val nowToken = System.currentTimeMillis()
                 openTodayExpenses()
                 _uiState.update { it.copy(quickExpenseTriggerToken = nowToken) }
+            }
+            AturDuitWidgetSupport.LAUNCH_QUICK_AI -> {
+                navigateToSidebar(AppDestination.QuickExpenseAi)
+            }
+            AturDuitWidgetSupport.LAUNCH_POSITIONS -> {
+                selectTab(AppTab.Positions)
+            }
+            AturDuitWidgetSupport.LAUNCH_REMINDERS -> {
+                selectTab(AppTab.Tasks)
+            }
+            AturDuitWidgetSupport.LAUNCH_DEBTS -> {
+                openDebtsAndReceivables()
             }
             "open_calendar" -> {
                 openCashflowCalendar()
@@ -3464,6 +3504,48 @@ class AturDuitViewModel(
         }
     }
 
+    fun refreshWidgetSettings() {
+        val loaded = widgetCoordinator.readSettings()
+        _uiState.update { it.copy(widgetSettings = loaded) }
+    }
+
+    fun setWidgetBalanceHidden(hidden: Boolean) {
+        onUserInteraction()
+        widgetCoordinator.setBalanceHidden(hidden)
+        _uiState.update { it.copy(widgetSettings = widgetCoordinator.readSettings()) }
+        emitMessage(if (hidden) "Saldo di widget disembunyikan." else "Saldo di widget ditampilkan kembali.")
+    }
+
+    fun setWidgetThemeMode(mode: WidgetThemeMode) {
+        onUserInteraction()
+        widgetCoordinator.setThemeMode(mode)
+        _uiState.update { it.copy(widgetSettings = widgetCoordinator.readSettings()) }
+    }
+
+    fun setWidgetMainSummaryStyle(style: WidgetMainSummaryStyle) {
+        onUserInteraction()
+        widgetCoordinator.setMainSummaryStyle(style)
+        _uiState.update { it.copy(widgetSettings = widgetCoordinator.readSettings()) }
+    }
+
+    fun refreshAllHomeWidgets() {
+        onUserInteraction()
+        onSnapshotSynced(_uiState.value.snapshot)
+        onRemindersSynced(_uiState.value.reminders)
+        widgetCoordinator.refreshAllWidgets()
+        _uiState.update { it.copy(widgetSettings = widgetCoordinator.readSettings()) }
+        emitMessage("Semua widget layar utama diperbarui.")
+    }
+
+    fun requestPinHomeWidget(variant: WidgetVariant): Boolean {
+        onUserInteraction()
+        val launched = widgetCoordinator.requestPinWidget(variant)
+        if (launched) {
+            _uiState.update { it.copy(widgetSettings = widgetCoordinator.readSettings()) }
+        }
+        return launched
+    }
+
     fun notifyMessage(message: String) {
         emitMessage(message)
     }
@@ -3493,7 +3575,9 @@ class AturDuitViewModel(
         private val apkSha256Computer: (path: String) -> String? = { path ->
             AppUpdateIntegrityVerifier.computeFileSha256Hex(path)
         },
-        private val onSnapshotSynced: (AppDataSnapshot) -> Unit = {}
+        private val onSnapshotSynced: (AppDataSnapshot) -> Unit = {},
+        private val onRemindersSynced: (List<ReminderItem>) -> Unit = {},
+        private val widgetCoordinator: WidgetPlatformCoordinator = NoOpWidgetPlatformCoordinator()
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -3512,7 +3596,9 @@ class AturDuitViewModel(
                     currentVersionProvider = currentVersionProvider,
                     apkFileValidator = apkFileValidator,
                     apkSha256Computer = apkSha256Computer,
-                    onSnapshotSynced = onSnapshotSynced
+                    onSnapshotSynced = onSnapshotSynced,
+                    onRemindersSynced = onRemindersSynced,
+                    widgetCoordinator = widgetCoordinator
                 ) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

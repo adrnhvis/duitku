@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.PointOfSale
 import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -579,5 +580,6 @@ private fun iconForRoute(route: GuideActionRoute): ImageVector {
         GuideActionRoute.BACKUP -> Icons.Rounded.Backup
         GuideActionRoute.APP_UPDATE -> Icons.Rounded.SystemUpdate
         GuideActionRoute.SECURITY -> Icons.Rounded.Lock
+        GuideActionRoute.WIDGETS -> Icons.Rounded.Widgets
     }
 }
