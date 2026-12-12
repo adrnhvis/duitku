@@ -73,6 +73,16 @@ data class ExpenseCategoryEntity(
     val limitPeriod: String = "none"
 )
 
+@Entity(tableName = "expense_types")
+data class ExpenseTypeEntity(
+    @PrimaryKey val key: String,
+    val label: String,
+    val roleKey: String,
+    val isDefault: Boolean,
+    val isSystemPos: Boolean,
+    val sortOrder: Int
+)
+
 @Entity(tableName = "daily_expense_notes")
 data class DailyExpenseEntity(
     @PrimaryKey val id: String,

@@ -66,6 +66,39 @@ data class CategoryBudgetStatus(
     val tone: CategoryLimitAlertTone
 )
 
+enum class ExpenseTypeRole(val key: String, val label: String) {
+    PERSONAL("personal", "Pribadi / Konsumsi"),
+    BUSINESS("business", "Usaha / Modal"),
+    SYSTEM_POS("system_pos", "Dari Pos");
+
+    companion object {
+        fun fromKey(raw: String?): ExpenseTypeRole {
+            return entries.find { it.key.equals(raw?.trim(), ignoreCase = true) } ?: PERSONAL
+        }
+    }
+}
+
+/**
+ * Konfigurasi jenis pengeluaran yang dapat ditambah atau diubah labelnya oleh pengguna.
+ * Jenis bawaan (`pribadi` dan `jualan`) dapat diubah namanya, sedangkan jenis kustom
+ * dapat ditambah, diubah nama & perannya, atau dihapus. Jenis sistem `pos` terkunci.
+ */
+data class ExpenseTypeOption(
+    val key: String,
+    val label: String,
+    val role: ExpenseTypeRole = ExpenseTypeRole.PERSONAL,
+    val isDefault: Boolean = false,
+    val isSystemPos: Boolean = false,
+    val sortOrder: Int = 0
+) {
+    val legacyType: DailyExpenseType
+        get() = when {
+            isSystemPos || role == ExpenseTypeRole.SYSTEM_POS -> DailyExpenseType.POS
+            role == ExpenseTypeRole.BUSINESS -> DailyExpenseType.JUALAN
+            else -> DailyExpenseType.PRIBADI
+        }
+}
+
 /**
  * Satu entri Catatan Pengeluaran Harian (murni catatan; tidak memengaruhi saldo pos/penyangga/jajan).
  */
@@ -79,8 +112,12 @@ data class DailyExpenseRecord(
     val jenis: DailyExpenseType,
     val catatan: String = "",
     val sumberPosId: String? = null,
-    val linkedPosExpenseId: String? = null
-)
+    val linkedPosExpenseId: String? = null,
+    val jenisKey: String = jenis.key
+) {
+    val effectiveTypeKey: String
+        get() = jenisKey.ifBlank { jenis.key }
+}
 
 /**
  * Saran otomatis nama pengeluaran beserta jenis, kategori, dan nominal terakhirnya.
@@ -91,8 +128,12 @@ data class DailyExpenseSuggestion(
     val kategoriId: String,
     val nominalTerakhir: Long,
     val frequency: Int,
-    val lastRecordedAt: Long
-)
+    val lastRecordedAt: Long,
+    val jenisKey: String = jenis.key
+) {
+    val effectiveTypeKey: String
+        get() = jenisKey.ifBlank { jenis.key }
+}
 
 data class DailyExpenseDayGroup(
     val tanggal: String,
@@ -118,6 +159,13 @@ data class SourceBreakdownItem(
     val totalAmount: Long
 )
 
+data class ExpenseTypeBreakdownItem(
+    val typeKey: String,
+    val label: String,
+    val role: ExpenseTypeRole,
+    val totalAmount: Long
+)
+
 data class DailyExpenseMonthSummary(
     val monthIso: String,
     val totalAmount: Long,
@@ -127,7 +175,8 @@ data class DailyExpenseMonthSummary(
     val activeDayCount: Int,
     val averagePerActiveDay: Long,
     val categoryBreakdown: List<CategoryBreakdownItem>,
-    val monthlyJajanCollected: Long
+    val monthlyJajanCollected: Long,
+    val typeBreakdown: List<ExpenseTypeBreakdownItem> = emptyList()
 )
 
 /**

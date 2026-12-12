@@ -19,9 +19,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DailyNoteEntity::class,
         RecurringTemplateEntity::class,
         DailyCashCloseEntity::class,
-        BalanceTransferEntity::class
+        BalanceTransferEntity::class,
+        ExpenseTypeEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -200,6 +201,32 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS expense_types (
+                        key TEXT NOT NULL PRIMARY KEY,
+                        label TEXT NOT NULL,
+                        roleKey TEXT NOT NULL,
+                        isDefault INTEGER NOT NULL,
+                        isSystemPos INTEGER NOT NULL,
+                        sortOrder INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "INSERT OR IGNORE INTO expense_types (key, label, roleKey, isDefault, isSystemPos, sortOrder) VALUES ('pribadi', 'Pribadi', 'personal', 1, 0, 0)"
+                )
+                db.execSQL(
+                    "INSERT OR IGNORE INTO expense_types (key, label, roleKey, isDefault, isSystemPos, sortOrder) VALUES ('jualan', 'Jualan', 'business', 1, 0, 1)"
+                )
+                db.execSQL(
+                    "INSERT OR IGNORE INTO expense_types (key, label, roleKey, isDefault, isSystemPos, sortOrder) VALUES ('pos', 'Dari Pos', 'system_pos', 1, 1, 99)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -215,7 +242,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_5_6,
                         MIGRATION_6_7,
                         MIGRATION_7_8,
-                        MIGRATION_8_9
+                        MIGRATION_8_9,
+                        MIGRATION_9_10
                     )
                     .build()
                     .also { INSTANCE = it }

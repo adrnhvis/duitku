@@ -7,6 +7,7 @@ import com.example.domain.model.DailyExpenseType
 import com.example.domain.model.DailyNote
 import com.example.domain.model.DailySalesProfitRow
 import com.example.domain.model.ExpenseCategory
+import com.example.domain.model.ExpenseTypeOption
 import com.example.domain.model.GlobalSearchKind
 import com.example.domain.model.GlobalSearchResult
 import com.example.domain.model.ReminderItem
@@ -139,7 +140,8 @@ object ReportAnalyticsAndSearchEngine {
         categories: List<ExpenseCategory>,
         dailyNotes: List<DailyNote>,
         reminders: List<ReminderItem>,
-        cashCloses: List<DailyCashCloseRecord>
+        cashCloses: List<DailyCashCloseRecord>,
+        expenseTypes: List<ExpenseTypeOption> = DailyExpenseEngine.defaultExpenseTypes()
     ): List<GlobalSearchResult> {
         val q = query.trim().lowercase()
         if (q.isEmpty() && kindFilter == null) {
@@ -174,8 +176,9 @@ object ReportAnalyticsAndSearchEngine {
         if (kindFilter == null || kindFilter == GlobalSearchKind.EXPENSE) {
             dailyExpenses.forEach { exp ->
                 val catName = catNameMap[exp.kategoriId] ?: "Lainnya"
+                val typeLabel = DailyExpenseEngine.resolveTypeLabel(exp.effectiveTypeKey, expenseTypes)
                 val formattedAmount = AllocationEngine.formatRupiah(exp.nominal)
-                val searchable = "${exp.nama} ${exp.catatan} $catName ${exp.jenis.label} ${exp.tanggal} $formattedAmount ${exp.nominal}".lowercase()
+                val searchable = "${exp.nama} ${exp.catatan} $catName $typeLabel ${exp.tanggal} $formattedAmount ${exp.nominal}".lowercase()
                 if (q.isEmpty() || searchable.contains(q)) {
                     val noteSuffix = if (exp.catatan.isNotBlank()) " • ${exp.catatan}" else ""
                     results.add(
@@ -183,7 +186,7 @@ object ReportAnalyticsAndSearchEngine {
                             id = "exp_${exp.id}",
                             kind = GlobalSearchKind.EXPENSE,
                             title = exp.nama,
-                            subtitle = "${exp.jenis.label} • $catName$noteSuffix",
+                            subtitle = "$typeLabel • $catName$noteSuffix",
                             dateIso = exp.tanggal,
                             amount = exp.nominal,
                             isPositiveAmount = false,

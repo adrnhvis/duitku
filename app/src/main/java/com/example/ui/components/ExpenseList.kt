@@ -49,12 +49,14 @@ import com.example.domain.model.DailyExpenseDayGroup
 import com.example.domain.model.DailyExpenseRecord
 import com.example.domain.model.DailyExpenseType
 import com.example.domain.model.ExpenseCategory
+import com.example.domain.model.ExpenseTypeOption
+import com.example.domain.model.ExpenseTypeRole
 import com.example.ui.theme.LocalSemanticColors
 
 /**
  * Komponen daftar Catatan Pengeluaran Harian yang dikelompokkan per hari (terbaru di atas).
  * Setiap hari menampilkan total pengeluarannya, dan setiap item menampilkan nama, kategori,
- * lencana jenis ("Pribadi" / "Jualan" / "Dari Pos"), nominal, serta menu titik tiga (Ubah / Hapus).
+ * lencana jenis ("Pribadi" / "Jualan" / "Dari Pos" atau kustom), nominal, serta menu titik tiga (Ubah / Hapus).
  * Catatan berjenis "pos" terkunci (tidak bisa diubah) dan menampilkan konfirmasi khusus saat dihapus.
  */
 @Composable
@@ -63,7 +65,8 @@ fun ExpenseList(
     categories: List<ExpenseCategory>,
     onEditRecord: (DailyExpenseRecord) -> Unit,
     onDeleteRecord: (DailyExpenseRecord) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    expenseTypes: List<ExpenseTypeOption> = DailyExpenseEngine.defaultExpenseTypes()
 ) {
     val sem = LocalSemanticColors.current
     val categoryNameById = remember(categories) {
@@ -192,6 +195,7 @@ fun ExpenseList(
                     ExpenseListItemRow(
                         record = item,
                         categoryName = categoryNameById[item.kategoriId] ?: "Lainnya",
+                        expenseTypes = expenseTypes,
                         onEdit = { onEditRecord(item) },
                         onDelete = { pendingDelete = item }
                     )
@@ -212,11 +216,15 @@ fun ExpenseList(
 private fun ExpenseListItemRow(
     record: DailyExpenseRecord,
     categoryName: String,
+    expenseTypes: List<ExpenseTypeOption>,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     val sem = LocalSemanticColors.current
     val isFromPos = record.jenis == DailyExpenseType.POS
+    val resolvedType = remember(record.effectiveTypeKey, expenseTypes) {
+        DailyExpenseEngine.resolveExpenseType(record.effectiveTypeKey, expenseTypes)
+    }
     var menuExpanded by remember(record.id) { mutableStateOf(false) }
 
     Row(
@@ -237,7 +245,7 @@ private fun ExpenseListItemRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                ExpenseTypeBadge(jenis = record.jenis)
+                ExpenseTypeBadge(type = resolvedType)
                 if (!isFromPos && DailyExpenseEngine.isBalanceSource(record.sumberPosId)) {
                     val srcShort = if (record.sumberPosId == AllocationEngine.BUFFER_POS_ID) {
                         "Penyangga"
@@ -341,23 +349,23 @@ private fun ExpenseListItemRow(
 }
 
 @Composable
-private fun ExpenseTypeBadge(jenis: DailyExpenseType) {
+private fun ExpenseTypeBadge(type: ExpenseTypeOption) {
     val sem = LocalSemanticColors.current
-    val (bg, border, fg) = when (jenis) {
-        DailyExpenseType.PRIBADI -> Triple(
-            MaterialTheme.colorScheme.surfaceVariant,
-            sem.cardBorder,
-            MaterialTheme.colorScheme.onSurfaceVariant
+    val (bg, border, fg) = when {
+        type.isSystemPos || type.role == ExpenseTypeRole.SYSTEM_POS -> Triple(
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+            MaterialTheme.colorScheme.onPrimaryContainer
         )
-        DailyExpenseType.JUALAN -> Triple(
+        type.role == ExpenseTypeRole.BUSINESS -> Triple(
             sem.warningContainer,
             sem.warningBorder,
             sem.onWarningContainer
         )
-        DailyExpenseType.POS -> Triple(
-            MaterialTheme.colorScheme.primaryContainer,
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-            MaterialTheme.colorScheme.onPrimaryContainer
+        else -> Triple(
+            MaterialTheme.colorScheme.surfaceVariant,
+            sem.cardBorder,
+            MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 
@@ -370,7 +378,7 @@ private fun ExpenseTypeBadge(jenis: DailyExpenseType) {
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (jenis == DailyExpenseType.POS) {
+            if (type.isSystemPos) {
                 Icon(
                     imageVector = Icons.Rounded.Lock,
                     contentDescription = null,
@@ -380,7 +388,7 @@ private fun ExpenseTypeBadge(jenis: DailyExpenseType) {
                 Spacer(modifier = Modifier.width(3.dp))
             }
             Text(
-                text = jenis.badgeLabel,
+                text = type.label,
                 style = MaterialTheme.typography.labelSmall,
                 color = fg,
                 fontWeight = FontWeight.SemiBold

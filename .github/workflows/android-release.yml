@@ -1,18 +1,26 @@
-name: Build and Publish Duitku v2.0.0
+name: Auto Build and Publish Duitku Release
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Versi rilis opsional (contoh: 2.0.1). Kosongkan untuk naik versi otomatis."
+        required: false
+        type: string
 
 permissions:
   contents: write
 
 concurrency:
-  group: duitku-v2-release
+  group: duitku-android-release
   cancel-in-progress: false
 
 jobs:
   release:
-    name: Test, build, package, and publish v2.0.0
+    name: Test, build, and publish Android Release
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -31,13 +39,77 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Validate release tag
+      - name: Compute next release version and changelog
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version_name }}
         run: |
           set -euo pipefail
-          if git rev-parse "refs/tags/v2.0.0" >/dev/null 2>&1; then
-            echo "Tag v2.0.0 already exists. Refusing to overwrite an existing release."
-            exit 1
+          git fetch --tags --force || true
+
+          LATEST_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -n 1 || true)"
+          if [ -z "$LATEST_TAG" ]; then
+            LATEST_TAG="$(git tag -l 'v[0-9]*' | sort -V | tail -n 1 || true)"
           fi
+
+          if [ -n "${INPUT_VERSION:-}" ]; then
+            RAW_VER="${INPUT_VERSION#v}"
+            IFS='.' read -r MAJ MIN PAT <<< "$RAW_VER"
+            MAJ="${MAJ:-2}"
+            MIN="${MIN:-0}"
+            PAT="${PAT:-0}"
+          else
+            if [ -n "$LATEST_TAG" ]; then
+              BASE_VER="${LATEST_TAG#v}"
+              IFS='.' read -r MAJ MIN PAT <<< "$BASE_VER"
+              MAJ="${MAJ:-2}"
+              MIN="${MIN:-0}"
+              PAT="${PAT:-0}"
+              if [ "$MAJ" -lt 2 ]; then
+                MAJ=2
+                MIN=0
+                PAT=1
+              else
+                PAT=$((PAT + 1))
+              fi
+            else
+              MAJ=2
+              MIN=0
+              PAT=1
+            fi
+          fi
+
+          VERSION_NAME="${MAJ}.${MIN}.${PAT}"
+          TAG_NAME="v${VERSION_NAME}"
+          while git rev-parse "refs/tags/${TAG_NAME}" >/dev/null 2>&1; do
+            PAT=$((PAT + 1))
+            VERSION_NAME="${MAJ}.${MIN}.${PAT}"
+            TAG_NAME="v${VERSION_NAME}"
+          done
+
+          VERSION_CODE=$((MAJ * 10000 + MIN * 100 + PAT + 10))
+          APK_NAME="Atur-Duit-Harian-${TAG_NAME}.apk"
+          ZIP_NAME="Atur-Duit-Harian-${TAG_NAME}.zip"
+
+          if [ -n "$LATEST_TAG" ] && git rev-parse "refs/tags/${LATEST_TAG}" >/dev/null 2>&1; then
+            CHANGELOG="$(git log "${LATEST_TAG}..HEAD" --no-merges --pretty=format:"- %s (\`%h\`)" -n 20 || true)"
+          else
+            CHANGELOG="$(git log --no-merges --pretty=format:"- %s (\`%h\`)" -n 15 || true)"
+          fi
+          if [ -z "$CHANGELOG" ]; then
+            CHANGELOG="- Pembaruan kode & peningkatan stabilitas pada commit \`${GITHUB_SHA::7}\`"
+          fi
+
+          printf '%s\n' "$CHANGELOG" > "$RUNNER_TEMP/changelog.md"
+
+          echo "prev_tag=${LATEST_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+
+          echo "Prepared release ${TAG_NAME} (versionCode=${VERSION_CODE}, prev_tag=${LATEST_TAG:-none})"
 
       - name: Restore and validate release keystore
         env:
@@ -70,8 +142,8 @@ jobs:
           KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          APP_VERSION_NAME: "2.0.0"
-          APP_VERSION_CODE: "3"
+          APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          APP_VERSION_CODE: ${{ steps.version.outputs.version_code }}
         run: |
           set -euo pipefail
           if [ -z "$KEY_PASSWORD" ]; then
@@ -81,7 +153,14 @@ jobs:
 
           ./gradlew :app:assembleRelease --stacktrace
 
-      - name: Package release ZIP
+      - name: Package APK, ZIP, SHA-256, and Release Notes
+        env:
+          TAG_NAME: ${{ steps.version.outputs.tag_name }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          PREV_TAG: ${{ steps.version.outputs.prev_tag }}
+          APK_NAME: ${{ steps.version.outputs.apk_name }}
+          ZIP_NAME: ${{ steps.version.outputs.zip_name }}
         run: |
           set -euo pipefail
           mkdir -p dist
@@ -92,65 +171,77 @@ jobs:
             exit 1
           fi
 
-          APK_NAME="Atur-Duit-Harian-v2.0.0.apk"
-          ZIP_NAME="Atur-Duit-Harian-v2.0.0.zip"
-
           cp "$APK_PATH" "dist/$APK_NAME"
           (
             cd dist
             sha256sum "$APK_NAME" > SHA256SUMS.txt
             zip -9 "$ZIP_NAME" "$APK_NAME" SHA256SUMS.txt
+            sha256sum "$ZIP_NAME" >> SHA256SUMS.txt
           )
+
+          APK_SHA256="$(sha256sum "dist/$APK_NAME" | awk '{print $1}')"
+          ZIP_SHA256="$(sha256sum "dist/$ZIP_NAME" | awk '{print $1}')"
+          APK_SIZE="$(du -h "dist/$APK_NAME" | awk '{print $1}')"
+          ZIP_SIZE="$(du -h "dist/$ZIP_NAME" | awk '{print $1}')"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          CHANGELOG_TEXT="$(cat "$RUNNER_TEMP/changelog.md")"
+
+          cat > "$RUNNER_TEMP/release-body.md" <<EOF
+          ## Atur Duit Harian ${TAG_NAME} (Build ${VERSION_CODE})
+
+          Rilis otomatis dari branch \`main\` pada commit \`${SHORT_SHA}\`. Seluruh unit test telah dijalankan sebelum APK ditandatangani dan dipaketkan.
+
+          ### Daftar Perubahan
+          ${CHANGELOG_TEXT}
+
+          ### Sorotan Aplikasi
+          - **Alarm Pengingat Tepat Waktu**: Pengingat hutang, piutang, tagihan, dan tugas dikirim tepat waktu di latar belakang (walau aplikasi ditutup) dan aktif kembali setelah HP restart.
+          - **Jenis Pengeluaran Fleksibel**: Label *Pribadi* & *Jualan* dapat diubah, serta dapat menambah/mengedit/menghapus jenis pengeluaran kustom dengan dampak laporan yang jelas.
+          - **Widget Layar Utama & Pembaruan In-App**: Mendukung sensor privasi saldo di widget, pembaruan APK otomatis dari GitHub Releases, dan verifikasi SHA-256.
+
+          ### File Rilis & Verifikasi SHA-256
+          | File Asset | Ukuran | SHA-256 |
+          | --- | --- | --- |
+          | \`${APK_NAME}\` | ${APK_SIZE} | \`${APK_SHA256}\` |
+          | \`${ZIP_NAME}\` | ${ZIP_SIZE} | \`${ZIP_SHA256}\` |
+          | \`SHA256SUMS.txt\` | Checksum | Verifikasi otomatis in-app & manual |
+
+          \`\`\`text
+          $(cat dist/SHA256SUMS.txt)
+          \`\`\`
+
+          ### Cara Instalasi
+          1. **Update langsung di aplikasi**: Buka **Pengaturan > Pembaruan Aplikasi** lalu ketuk **Update Sekarang** (aplikasi otomatis mengunduh APK dan mencocokkan SHA-256 dari \`SHA256SUMS.txt\`).
+          2. **Instalasi manual**: Unduh \`${APK_NAME}\` atau \`${ZIP_NAME}\` pada bagian **Assets** di bawah, lalu pasang di perangkat Android Anda.
+          EOF
 
           echo "Release package created:"
           ls -lh dist/
+          cat dist/SHA256SUMS.txt
 
-      - name: Publish GitHub Release v2.0.0
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.0
+          tag_name: ${{ steps.version.outputs.tag_name }}
           target_commitish: ${{ github.sha }}
-          name: Atur Duit Harian v2.0.0
-          body: |
-            ## Atur Duit Harian v2.0.0
-
-            Pembaruan v2.0 selesai dibuat dengan pendekatan 100% offline menggunakan penyimpanan lokal Room.
-
-            ### Fitur Baru dan Peningkatan
-
-            - **Pemindahan Saldo Antarpos**: Pindahkan saldo antara Pos, Dana Penyangga, dan Jajan. Dilengkapi riwayat transaksi, pembatalan atomik, dan pencadangan JSON.
-            - **Kalender Arus Kas**: Pantau kalender arus kas bulanan beserta progres target harian dari Beranda maupun Laporan.
-            - **Rekap Bersih per Orang**: Lihat rekap bersih berdasarkan masing-masing orang.
-            - **Pengingat Tagihan WhatsApp**: Kirim pengingat tagihan melalui WhatsApp.
-            - **Widget Layar Utama Android**: Pantau saldo dan catat transaksi secara cepat melalui tombol + Masuk dan + Keluar.
-
-            ### Teknis
-
-            - Penyimpanan data lokal menggunakan Room.
-            - Fitur inti dirancang untuk berjalan secara offline.
-            - Panduan penggunaan dan unit test logika diperbarui.
-            - Build dan unit test dijalankan kembali dalam proses rilis ini.
-
-            ### Cara Instalasi
-
-            1. **Pembaruan otomatis di aplikasi**: Buka Pengaturan > Pembaruan Aplikasi lalu ketuk **Update Sekarang** (aplikasi akan mengunduh APK langsung dan memverifikasi integritasnya dengan `SHA256SUMS.txt`).
-            2. **Instalasi manual**: Unduh `Atur-Duit-Harian-v2.0.0.apk` (atau `Atur-Duit-Harian-v2.0.0.zip` yang berisi APK beserta `SHA256SUMS.txt`) pada bagian Assets, lalu pasang di perangkat Android.
-            3. Jika diminta, izinkan pemasangan aplikasi dari sumber yang tidak dikenal.
-
-            **Catatan:** Cadangkan data aplikasi sebelum memperbarui versi, terutama jika kamu menyimpan data penting secara lokal.
+          name: Atur Duit Harian ${{ steps.version.outputs.tag_name }}
+          body_path: ${{ runner.temp }}/release-body.md
           files: |
-            dist/Atur-Duit-Harian-v2.0.0.apk
+            dist/${{ steps.version.outputs.apk_name }}
             dist/SHA256SUMS.txt
-            dist/Atur-Duit-Harian-v2.0.0.zip
+            dist/${{ steps.version.outputs.zip_name }}
           fail_on_unmatched_files: true
           draft: false
           prerelease: false
           make_latest: true
 
-      - name: Upload ZIP as workflow artifact
+      - name: Upload release files as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Atur-Duit-Harian-v2.0.0-Release-ZIP
-          path: dist/Atur-Duit-Harian-v2.0.0.zip
+          name: Atur-Duit-Harian-${{ steps.version.outputs.tag_name }}-Release-Files
+          path: |
+            dist/${{ steps.version.outputs.apk_name }}
+            dist/SHA256SUMS.txt
+            dist/${{ steps.version.outputs.zip_name }}
           if-no-files-found: error
           retention-days: 30

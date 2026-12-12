@@ -103,26 +103,47 @@ fun ExpenseSummary(
             HorizontalDivider(color = sem.cardBorder.copy(alpha = 0.7f))
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Rincian per jenis: Pribadi, Jualan, Pos
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                TypeStatColumn(
-                    label = "Pribadi",
-                    amount = summary.pribadiTotal,
-                    modifier = Modifier.weight(1f)
+            // Rincian per jenis (dinamis mengikuti jenis bawaan & kustom pengguna)
+            val displayBreakdown = summary.typeBreakdown.ifEmpty {
+                listOf(
+                    com.example.domain.model.ExpenseTypeBreakdownItem(
+                        typeKey = com.example.domain.DailyExpenseEngine.TYPE_PRIBADI_KEY,
+                        label = "Pribadi",
+                        role = com.example.domain.model.ExpenseTypeRole.PERSONAL,
+                        totalAmount = summary.pribadiTotal
+                    ),
+                    com.example.domain.model.ExpenseTypeBreakdownItem(
+                        typeKey = com.example.domain.DailyExpenseEngine.TYPE_JUALAN_KEY,
+                        label = "Jualan",
+                        role = com.example.domain.model.ExpenseTypeRole.BUSINESS,
+                        totalAmount = summary.jualanTotal
+                    ),
+                    com.example.domain.model.ExpenseTypeBreakdownItem(
+                        typeKey = com.example.domain.DailyExpenseEngine.TYPE_POS_KEY,
+                        label = "Pos",
+                        role = com.example.domain.model.ExpenseTypeRole.SYSTEM_POS,
+                        totalAmount = summary.posTotal
+                    )
                 )
-                TypeStatColumn(
-                    label = "Jualan",
-                    amount = summary.jualanTotal,
-                    modifier = Modifier.weight(1f)
-                )
-                TypeStatColumn(
-                    label = "Pos",
-                    amount = summary.posTotal,
-                    modifier = Modifier.weight(1f)
-                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                displayBreakdown.chunked(3).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowItems.forEach { item ->
+                            TypeStatColumn(
+                                label = item.label,
+                                amount = item.totalAmount,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        repeat(3 - rowItems.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
             }
 
             if (summary.categoryBreakdown.isNotEmpty()) {
@@ -199,8 +220,13 @@ fun ExpenseSummary(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
+                val personalLabel = summary.typeBreakdown
+                    .find { it.typeKey == com.example.domain.DailyExpenseEngine.TYPE_PRIBADI_KEY }
+                    ?.label
+                    ?.lowercase()
+                    ?: "pribadi"
                 Text(
-                    text = "Pengeluaran pribadi bulan ini ${AllocationEngine.formatRupiah(summary.pribadiTotal)}, Jajan terkumpul bulan ini ${AllocationEngine.formatRupiah(summary.monthlyJajanCollected)}",
+                    text = "Pengeluaran $personalLabel bulan ini ${AllocationEngine.formatRupiah(summary.pribadiTotal)}, Jajan terkumpul bulan ini ${AllocationEngine.formatRupiah(summary.monthlyJajanCollected)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface
                 )

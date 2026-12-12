@@ -12,6 +12,7 @@ import com.example.domain.DailyExpenseEngine
 import com.example.domain.ReminderEngine
 import com.example.domain.model.DailyExpenseType
 import com.example.domain.model.ExpenseCategory
+import com.example.domain.model.ExpenseTypeOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -31,8 +32,12 @@ data class AiExpenseDraftItem(
     val catatan: String = "",
     val cashSourcePosId: String? = null,
     val isSelected: Boolean = true,
-    val isSaved: Boolean = false
-)
+    val isSaved: Boolean = false,
+    val jenisKey: String = jenis.key
+) {
+    val effectiveTypeKey: String
+        get() = jenisKey.ifBlank { jenis.key }
+}
 
 data class AiExpenseParseResult(
     val summaryNote: String,
@@ -44,7 +49,8 @@ interface AiQuickExpenseProvider {
         userText: String,
         receiptBitmap: Bitmap?,
         categories: List<ExpenseCategory>,
-        todayIso: String = AllocationEngine.todayIso()
+        todayIso: String = AllocationEngine.todayIso(),
+        expenseTypes: List<ExpenseTypeOption> = DailyExpenseEngine.defaultExpenseTypes()
     ): AiExpenseParseResult
 }
 
@@ -56,13 +62,15 @@ object AiExpensePromptBuilder {
         userText: String,
         hasReceiptImage: Boolean,
         categories: List<ExpenseCategory>,
-        todayIso: String = AllocationEngine.todayIso()
+        todayIso: String = AllocationEngine.todayIso(),
+        expenseTypes: List<ExpenseTypeOption> = DailyExpenseEngine.defaultExpenseTypes()
     ): String {
         val selectableCategories = categories.filter {
             !it.isSystemPos && it.id != DailyExpenseEngine.CAT_PEMBAYARAN_POS_ID
         }.ifEmpty {
             DailyExpenseEngine.defaultCategories().filter { !it.isSystemPos }
         }
+        val selectableTypes = DailyExpenseEngine.manualExpenseTypes(expenseTypes)
 
         val sb = StringBuilder()
         sb.appendLine("Kamu adalah asisten pencatat pengeluaran harian Indonesia untuk aplikasi Atur Duit.")
@@ -72,7 +80,10 @@ object AiExpensePromptBuilder {
         sb.appendLine("- Tanggal hari ini: $todayIso. Gunakan format YYYY-MM-DD. Jika struk atau teks menyebut tanggal tertentu (atau 'kemarin'), konversikan dengan tepat; jika tidak disebut, gunakan $todayIso.")
         sb.appendLine("- Nominal harus bilangan bulat positif dalam Rupiah (misal '25rb' -> 25000, '15k' -> 15000, '1.5jt' -> 1500000, 'Rp 12.500' -> 12500).")
         sb.appendLine("- Jika foto struk memuat daftar belanja toko/warung dan memiliki total bersih atau item terpisah, ekstrak item pengeluaran yang jelas tanpa menggandakan subtotal + total akhir.")
-        sb.appendLine("- Tentukan jenis: 'jualan' untuk belanja modal/stok dagangan/bahan baku/kemasan/ongkir jualan; 'pribadi' untuk konsumsi, bensin pribadi, jajan, kebutuhan rumah tangga.")
+        sb.appendLine("- Pilih tepat satu kunci 'jenis' paling cocok dari daftar jenis pengeluaran berikut:")
+        selectableTypes.forEach { type ->
+            sb.appendLine("  * key=\"${type.key}\" -> label=\"${type.label}\" (${type.role.label})")
+        }
         sb.appendLine("- Pilih tepat satu 'kategoriId' paling cocok dari daftar kategori berikut:")
         selectableCategories.forEach { cat ->
             sb.appendLine("  * id=\"${cat.id}\" -> nama=\"${cat.nama}\"")
@@ -95,7 +106,8 @@ object AiExpensePromptBuilder {
     fun parseExtractedExpensesJson(
         jsonString: String,
         categories: List<ExpenseCategory>,
-        todayIso: String = AllocationEngine.todayIso()
+        todayIso: String = AllocationEngine.todayIso(),
+        expenseTypes: List<ExpenseTypeOption> = DailyExpenseEngine.defaultExpenseTypes()
     ): AiExpenseParseResult {
         val raw = AiModelRunner.extractJsonPayload(jsonString)
         if (raw.isEmpty()) {
@@ -112,6 +124,10 @@ object AiExpensePromptBuilder {
             .filter { !it.isSystemPos && it.id != DailyExpenseEngine.CAT_PEMBAYARAN_POS_ID }
             .associateBy { it.nama.trim().lowercase() }
 
+        val selectableTypes = DailyExpenseEngine.manualExpenseTypes(expenseTypes)
+        val typeByLowerKey = selectableTypes.associateBy { it.key.lowercase() }
+        val typeByLowerLabel = selectableTypes.associateBy { it.label.trim().lowercase() }
+
         val rawItems = parsed["items"] as? List<*> ?: emptyList<Any?>()
         val drafts = mutableListOf<AiExpenseDraftItem>()
 
@@ -125,12 +141,16 @@ object AiExpensePromptBuilder {
             }
             if (nama.isEmpty() || nominalLong <= 0L) return@forEachIndexed
 
-            val jenisKey = (obj["jenis"] as? String).orEmpty().trim().lowercase()
-            val jenis = if (jenisKey == DailyExpenseType.JUALAN.key || jenisKey.contains("jual") || jenisKey.contains("modal")) {
-                DailyExpenseType.JUALAN
-            } else {
-                DailyExpenseType.PRIBADI
-            }
+            val rawJenis = (obj["jenis"] as? String).orEmpty().trim()
+            val lowerJenis = rawJenis.lowercase()
+            val matchedType = typeByLowerKey[lowerJenis]
+                ?: typeByLowerLabel[lowerJenis]
+                ?: if (lowerJenis == DailyExpenseType.JUALAN.key || lowerJenis.contains("jual") || lowerJenis.contains("modal")) {
+                    selectableTypes.find { it.key == DailyExpenseEngine.TYPE_JUALAN_KEY }
+                } else {
+                    selectableTypes.find { it.key == DailyExpenseEngine.TYPE_PRIBADI_KEY }
+                }
+                ?: selectableTypes.first()
 
             val rawCategory = (obj["kategoriId"] as? String).orEmpty().trim()
             val kategoriId = when {
@@ -156,13 +176,14 @@ object AiExpensePromptBuilder {
                     id = "aidraft-${index}-${UUID.randomUUID()}",
                     nama = nama.take(80),
                     nominal = nominalLong,
-                    jenis = jenis,
+                    jenis = matchedType.legacyType,
                     kategoriId = kategoriId,
                     tanggalIso = tanggalIso,
                     catatan = catatan.take(140),
                     cashSourcePosId = null,
                     isSelected = true,
-                    isSaved = false
+                    isSaved = false,
+                    jenisKey = matchedType.key
                 )
             )
         }
@@ -339,8 +360,7 @@ class FirebaseAiQuickExpenseService(
                         "nama" to RestSchemaNode.Str(description = "Nama pengeluaran singkat dan jelas."),
                         "nominal" to RestSchemaNode.IntNum(description = "Nominal pengeluaran dalam Rupiah bulat positif."),
                         "jenis" to RestSchemaNode.Str(
-                            description = "Jenis pengeluaran: pribadi atau jualan.",
-                            enumValues = listOf("pribadi", "jualan")
+                            description = "Key jenis pengeluaran dari daftar jenis pengguna (misal pribadi, jualan, atau key kustom)."
                         ),
                         "kategoriId" to RestSchemaNode.Str(description = "ID kategori dari daftar kategori pengguna."),
                         "tanggalIso" to RestSchemaNode.Str(description = "Tanggal transaksi format YYYY-MM-DD."),
@@ -361,13 +381,15 @@ class FirebaseAiQuickExpenseService(
         userText: String,
         receiptBitmap: Bitmap?,
         categories: List<ExpenseCategory>,
-        todayIso: String
+        todayIso: String,
+        expenseTypes: List<ExpenseTypeOption>
     ): AiExpenseParseResult {
         val prompt = AiExpensePromptBuilder.buildPrompt(
             userText = userText,
             hasReceiptImage = receiptBitmap != null,
             categories = categories,
-            todayIso = todayIso
+            todayIso = todayIso,
+            expenseTypes = expenseTypes
         )
         val config = aiConfigStorage.loadConfig()
         val encodedImage = receiptBitmap?.let { GeminiRestClient.encodeBitmapToJpegBase64(it) }
@@ -389,7 +411,8 @@ class FirebaseAiQuickExpenseService(
         return AiExpensePromptBuilder.parseExtractedExpensesJson(
             jsonString = jsonText,
             categories = categories,
-            todayIso = todayIso
+            todayIso = todayIso,
+            expenseTypes = expenseTypes
         )
     }
 

@@ -103,7 +103,8 @@ fun AiQuickExpenseScreen(
         kategoriId: String,
         tanggalIso: String,
         catatan: String,
-        cashSourcePosId: String?
+        cashSourcePosId: String?,
+        jenisKey: String
     ) -> String?,
     onRemoveDraft: (String) -> Unit,
     onConfirmSingleDraft: (String) -> Unit,
@@ -164,8 +165,9 @@ fun AiQuickExpenseScreen(
             bufferBalance = uiState.snapshot.bufferBalance,
             jajanBalance = uiState.snapshot.jajanBalance,
             existingRecords = uiState.dailyExpenses,
+            expenseTypes = uiState.expenseTypes,
             onDismiss = { editingDraft = null },
-            onSave = { nama, nominal, jenis, kategoriId, tanggalIso, catatan, cashSourcePosId ->
+            onSave = { nama, nominal, jenis, kategoriId, tanggalIso, catatan, cashSourcePosId, jenisKey ->
                 val err = onUpdateDraft(
                     draftToEdit.id,
                     nama,
@@ -174,7 +176,8 @@ fun AiQuickExpenseScreen(
                     kategoriId,
                     tanggalIso,
                     catatan,
-                    cashSourcePosId
+                    cashSourcePosId,
+                    jenisKey
                 )
                 if (err == null) {
                     editingDraft = null
@@ -661,6 +664,7 @@ fun AiQuickExpenseScreen(
                         positions = uiState.snapshot.positions,
                         existingRecords = uiState.dailyExpenses,
                         isProcessingTransaction = uiState.isProcessingTransaction,
+                        expenseTypes = uiState.expenseTypes,
                         onToggleSelected = { onToggleDraftSelected(draft.id) },
                         onEditClick = { editingDraft = draft },
                         onRemoveClick = { onRemoveDraft(draft.id) },

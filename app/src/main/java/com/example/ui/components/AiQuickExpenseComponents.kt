@@ -61,6 +61,8 @@ import com.example.domain.model.CategoryLimitAlertTone
 import com.example.domain.model.DailyExpenseRecord
 import com.example.domain.model.DailyExpenseType
 import com.example.domain.model.ExpenseCategory
+import com.example.domain.model.ExpenseTypeOption
+import com.example.domain.model.ExpenseTypeRole
 import com.example.ui.theme.LocalSemanticColors
 import kotlin.math.roundToInt
 
@@ -76,7 +78,8 @@ fun AiDraftReviewCard(
     onEditClick: () -> Unit,
     onRemoveClick: () -> Unit,
     onConfirmSingleClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    expenseTypes: List<ExpenseTypeOption> = DailyExpenseEngine.defaultExpenseTypes()
 ) {
     val sem = LocalSemanticColors.current
     val category = remember(categories, draft.kategoriId) {
@@ -147,9 +150,12 @@ fun AiDraftReviewCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            val resolvedType = remember(draft.effectiveTypeKey, expenseTypes) {
+                DailyExpenseEngine.resolveExpenseType(draft.effectiveTypeKey, expenseTypes)
+            }
             DraftMetaPill(
-                label = if (draft.jenis == DailyExpenseType.JUALAN) "Modal Jualan" else "Pribadi",
-                highlighted = draft.jenis == DailyExpenseType.JUALAN
+                label = resolvedType.label,
+                highlighted = resolvedType.role == ExpenseTypeRole.BUSINESS
             )
             DraftMetaPill(label = categoryName)
             DraftMetaPill(label = AllocationEngine.formatFriendlyDate(draft.tanggalIso))
@@ -297,6 +303,7 @@ fun EditAiDraftSheet(
     bufferBalance: Long,
     jajanBalance: Long,
     existingRecords: List<DailyExpenseRecord>,
+    expenseTypes: List<ExpenseTypeOption> = DailyExpenseEngine.defaultExpenseTypes(),
     onDismiss: () -> Unit,
     onSave: (
         nama: String,
@@ -305,7 +312,8 @@ fun EditAiDraftSheet(
         kategoriId: String,
         tanggalIso: String,
         catatan: String,
-        cashSourcePosId: String?
+        cashSourcePosId: String?,
+        jenisKey: String
     ) -> String?
 ) {
     val sem = LocalSemanticColors.current
@@ -313,14 +321,27 @@ fun EditAiDraftSheet(
     val manualCategories = remember(categories) {
         DailyExpenseEngine.manualCategories(categories)
     }
+    val manualTypes = remember(expenseTypes) {
+        DailyExpenseEngine.manualExpenseTypes(expenseTypes)
+    }
     val sortedPositions = remember(positions) {
         positions.sortedBy { it.priority }
     }
 
     var nama by remember(draft.id) { mutableStateOf(draft.nama) }
     var nominalDigits by remember(draft.id) { mutableStateOf(draft.nominal.takeIf { it > 0L }?.toString() ?: "") }
-    var selectedJenis by remember(draft.id) {
-        mutableStateOf(if (draft.jenis == DailyExpenseType.JUALAN) DailyExpenseType.JUALAN else DailyExpenseType.PRIBADI)
+    var selectedTypeKey by remember(draft.id) {
+        val rawKey = draft.effectiveTypeKey
+        val resolved = DailyExpenseEngine.resolveExpenseType(
+            typeKey = if (rawKey == DailyExpenseEngine.TYPE_POS_KEY) DailyExpenseEngine.TYPE_PRIBADI_KEY else rawKey,
+            expenseTypes = manualTypes
+        )
+        mutableStateOf(if (resolved.isSystemPos) DailyExpenseEngine.TYPE_PRIBADI_KEY else resolved.key)
+    }
+    val activeTypeOption = remember(selectedTypeKey, manualTypes) {
+        manualTypes.find { it.key == selectedTypeKey }
+            ?: manualTypes.firstOrNull()
+            ?: DailyExpenseEngine.defaultExpenseTypes().first()
     }
     var selectedKategoriId by remember(draft.id, manualCategories) {
         mutableStateOf(
@@ -429,19 +450,18 @@ fun EditAiDraftSheet(
                     fontWeight = FontWeight.SemiBold
                 )
                 Spacer(modifier = Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FilterChip(
-                        selected = selectedJenis == DailyExpenseType.PRIBADI,
-                        onClick = { selectedJenis = DailyExpenseType.PRIBADI },
-                        label = { Text("Pribadi") },
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    )
-                    FilterChip(
-                        selected = selectedJenis == DailyExpenseType.JUALAN,
-                        onClick = { selectedJenis = DailyExpenseType.JUALAN },
-                        label = { Text("Modal Jualan") },
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    manualTypes.forEach { type ->
+                        FilterChip(
+                            selected = activeTypeOption.key == type.key,
+                            onClick = { selectedTypeKey = type.key },
+                            label = { Text(type.label) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
                 }
             }
 
@@ -613,11 +633,12 @@ fun EditAiDraftSheet(
                         val err = onSave(
                             nama,
                             parsedNominal,
-                            selectedJenis,
+                            activeTypeOption.legacyType,
                             selectedKategoriId,
                             selectedDateIso,
                             catatan,
-                            selectedCashSourceId
+                            selectedCashSourceId,
+                            activeTypeOption.key
                         )
                         if (err != null) {
                             errorMsg = err

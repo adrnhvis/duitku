@@ -201,5 +201,6 @@ data class FullBackupData(
     val dailyNotes: List<DailyNote> = emptyList(),
     val recurringTemplates: List<RecurringTemplate> = emptyList(),
     val dailyCashCloses: List<DailyCashCloseRecord> = emptyList(),
-    val balanceTransfers: List<BalanceTransferRecord> = emptyList()
+    val balanceTransfers: List<BalanceTransferRecord> = emptyList(),
+    val expenseTypes: List<ExpenseTypeOption> = emptyList()
 )

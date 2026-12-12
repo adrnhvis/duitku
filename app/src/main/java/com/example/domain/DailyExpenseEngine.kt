@@ -14,6 +14,9 @@ import com.example.domain.model.DailyHistoryEntry
 import com.example.domain.model.ExpenseCategory
 import com.example.domain.model.ExpenseEntry
 import com.example.domain.model.ExpenseSourceOption
+import com.example.domain.model.ExpenseTypeBreakdownItem
+import com.example.domain.model.ExpenseTypeOption
+import com.example.domain.model.ExpenseTypeRole
 import com.example.domain.model.NetCashflowSummary
 import com.example.domain.model.SourceBreakdownItem
 import org.json.JSONArray
@@ -35,6 +38,159 @@ object DailyExpenseEngine {
     const val CAT_LAINNYA_ID = "cat_lainnya"
     const val CAT_PEMBAYARAN_POS_ID = "cat_pembayaran_pos"
     const val SOURCE_MANUAL_ID = "__manual__"
+
+    const val TYPE_PRIBADI_KEY = "pribadi"
+    const val TYPE_JUALAN_KEY = "jualan"
+    const val TYPE_POS_KEY = "pos"
+
+    fun defaultExpenseTypes(): List<ExpenseTypeOption> = listOf(
+        ExpenseTypeOption(
+            key = TYPE_PRIBADI_KEY,
+            label = "Pribadi",
+            role = ExpenseTypeRole.PERSONAL,
+            isDefault = true,
+            isSystemPos = false,
+            sortOrder = 0
+        ),
+        ExpenseTypeOption(
+            key = TYPE_JUALAN_KEY,
+            label = "Jualan",
+            role = ExpenseTypeRole.BUSINESS,
+            isDefault = true,
+            isSystemPos = false,
+            sortOrder = 1
+        ),
+        ExpenseTypeOption(
+            key = TYPE_POS_KEY,
+            label = "Dari Pos",
+            role = ExpenseTypeRole.SYSTEM_POS,
+            isDefault = true,
+            isSystemPos = true,
+            sortOrder = 99
+        )
+    )
+
+    fun manualExpenseTypes(types: List<ExpenseTypeOption>): List<ExpenseTypeOption> {
+        return ensureRequiredExpenseTypes(types)
+            .filter { !it.isSystemPos && it.key != TYPE_POS_KEY }
+            .sortedWith(compareBy<ExpenseTypeOption> { it.sortOrder }.thenBy { it.label.lowercase() })
+    }
+
+    fun ensureRequiredExpenseTypes(types: List<ExpenseTypeOption>): List<ExpenseTypeOption> {
+        val byKey = LinkedHashMap<String, ExpenseTypeOption>()
+        types.forEach { raw ->
+            val cleanKey = raw.key.trim()
+            if (cleanKey.isEmpty()) return@forEach
+            val cleanLabel = raw.label.trim()
+            val normalized = when (cleanKey) {
+                TYPE_POS_KEY -> ExpenseTypeOption(
+                    key = TYPE_POS_KEY,
+                    label = "Dari Pos",
+                    role = ExpenseTypeRole.SYSTEM_POS,
+                    isDefault = true,
+                    isSystemPos = true,
+                    sortOrder = 99
+                )
+                TYPE_PRIBADI_KEY -> raw.copy(
+                    key = TYPE_PRIBADI_KEY,
+                    label = cleanLabel.ifEmpty { "Pribadi" },
+                    role = ExpenseTypeRole.PERSONAL,
+                    isDefault = true,
+                    isSystemPos = false
+                )
+                TYPE_JUALAN_KEY -> raw.copy(
+                    key = TYPE_JUALAN_KEY,
+                    label = cleanLabel.ifEmpty { "Jualan" },
+                    role = ExpenseTypeRole.BUSINESS,
+                    isDefault = true,
+                    isSystemPos = false
+                )
+                else -> {
+                    val safeRole = if (raw.role == ExpenseTypeRole.SYSTEM_POS) {
+                        ExpenseTypeRole.PERSONAL
+                    } else {
+                        raw.role
+                    }
+                    raw.copy(
+                        key = cleanKey,
+                        label = cleanLabel.ifEmpty { "Lainnya" },
+                        role = safeRole,
+                        isDefault = false,
+                        isSystemPos = false
+                    )
+                }
+            }
+            byKey[cleanKey] = normalized
+        }
+        defaultExpenseTypes().forEach { def ->
+            if (!byKey.containsKey(def.key)) {
+                byKey[def.key] = def
+            }
+        }
+        return byKey.values.sortedWith(
+            compareBy<ExpenseTypeOption> { it.isSystemPos }
+                .thenBy { it.sortOrder }
+                .thenBy { it.label.lowercase() }
+        )
+    }
+
+    fun canEditExpenseType(type: ExpenseTypeOption): Boolean {
+        return !type.isSystemPos && type.key != TYPE_POS_KEY
+    }
+
+    fun canChangeExpenseTypeRole(type: ExpenseTypeOption): Boolean {
+        return !type.isSystemPos && !type.isDefault && type.key != TYPE_POS_KEY
+    }
+
+    fun canDeleteExpenseType(type: ExpenseTypeOption): Boolean {
+        return !type.isSystemPos &&
+            !type.isDefault &&
+            type.key != TYPE_PRIBADI_KEY &&
+            type.key != TYPE_JUALAN_KEY &&
+            type.key != TYPE_POS_KEY
+    }
+
+    fun validateExpenseTypeLabel(
+        label: String,
+        existing: List<ExpenseTypeOption>,
+        editingKey: String? = null
+    ): String? {
+        val trimmed = label.trim()
+        if (trimmed.isEmpty()) return "Nama jenis pengeluaran tidak boleh kosong."
+        if (trimmed.length > 30) return "Nama jenis maksimal 30 karakter."
+        val duplicate = existing.any {
+            it.key != editingKey && it.label.trim().equals(trimmed, ignoreCase = true)
+        }
+        if (duplicate) return "Jenis pengeluaran \"$trimmed\" sudah ada."
+        return null
+    }
+
+    fun resolveExpenseType(
+        typeKey: String?,
+        expenseTypes: List<ExpenseTypeOption>
+    ): ExpenseTypeOption {
+        val ensured = ensureRequiredExpenseTypes(expenseTypes)
+        val cleanKey = typeKey?.trim().orEmpty()
+        return ensured.find { it.key.equals(cleanKey, ignoreCase = true) }
+            ?: when {
+                cleanKey.equals(TYPE_POS_KEY, ignoreCase = true) ->
+                    ensured.first { it.key == TYPE_POS_KEY }
+                cleanKey.equals(TYPE_JUALAN_KEY, ignoreCase = true) ->
+                    ensured.first { it.key == TYPE_JUALAN_KEY }
+                else ->
+                    ensured.first { it.key == TYPE_PRIBADI_KEY }
+            }
+    }
+
+    fun resolveTypeLabel(
+        typeKey: String?,
+        expenseTypes: List<ExpenseTypeOption>
+    ): String = resolveExpenseType(typeKey, expenseTypes).label
+
+    fun resolveLegacyType(
+        typeKey: String?,
+        expenseTypes: List<ExpenseTypeOption>
+    ): DailyExpenseType = resolveExpenseType(typeKey, expenseTypes).legacyType
 
     fun defaultCategories(): List<ExpenseCategory> = listOf(
         ExpenseCategory(id = CAT_MAKAN_ID, nama = "Makan", bawaan = true, isSystemPos = false),
@@ -221,11 +377,18 @@ object DailyExpenseEngine {
         monthIso: String,
         jenisFilter: DailyExpenseType? = null,
         kategoriFilterId: String? = null,
-        sumberFilterId: String? = null
+        sumberFilterId: String? = null,
+        jenisKeyFilter: String? = null
     ): List<DailyExpenseRecord> {
         return records.filter { rec ->
             val matchMonth = rec.tanggal.startsWith(monthIso)
-            val matchJenis = jenisFilter == null || rec.jenis == jenisFilter
+            val matchJenis = when {
+                !jenisKeyFilter.isNullOrBlank() ->
+                    rec.effectiveTypeKey.equals(jenisKeyFilter.trim(), ignoreCase = true)
+                jenisFilter != null ->
+                    rec.jenis == jenisFilter
+                else -> true
+            }
             val matchKategori = kategoriFilterId == null || rec.kategoriId == kategoriFilterId
             val matchSumber = sumberFilterId == null || resolveSourceId(rec.sumberPosId) == sumberFilterId
             matchMonth && matchJenis && matchKategori && matchSumber
@@ -256,7 +419,8 @@ object DailyExpenseEngine {
         records: List<DailyExpenseRecord>,
         categories: List<ExpenseCategory>,
         history: List<DailyHistoryEntry>,
-        monthIso: String
+        monthIso: String,
+        expenseTypes: List<ExpenseTypeOption> = defaultExpenseTypes()
     ): DailyExpenseMonthSummary {
         val monthRecords = records.filter { it.tanggal.startsWith(monthIso) }
         val total = monthRecords.sumOf { it.nominal }
@@ -290,6 +454,18 @@ object DailyExpenseEngine {
             emptyList()
         }
 
+        val ensuredTypes = ensureRequiredExpenseTypes(expenseTypes)
+        val totalsByTypeKey = monthRecords.groupBy { it.effectiveTypeKey }
+            .mapValues { (_, items) -> items.sumOf { it.nominal } }
+        val typeBreakdown = ensuredTypes.map { option ->
+            ExpenseTypeBreakdownItem(
+                typeKey = option.key,
+                label = option.label,
+                role = option.role,
+                totalAmount = totalsByTypeKey[option.key] ?: 0L
+            )
+        }
+
         val monthlyJajan = history
             .filter { it.dateIso.startsWith(monthIso) }
             .sumOf { it.result.jajanAdded }
@@ -303,7 +479,8 @@ object DailyExpenseEngine {
             activeDayCount = activeDays,
             averagePerActiveDay = avgPerActiveDay,
             categoryBreakdown = catBreakdown,
-            monthlyJajanCollected = monthlyJajan
+            monthlyJajanCollected = monthlyJajan,
+            typeBreakdown = typeBreakdown
         )
     }
 
@@ -563,7 +740,8 @@ object DailyExpenseEngine {
                     kategoriId = latest.kategoriId.ifBlank { CAT_LAINNYA_ID },
                     nominalTerakhir = latest.nominal,
                     frequency = group.size,
-                    lastRecordedAt = latest.waktuDicatat
+                    lastRecordedAt = latest.waktuDicatat,
+                    jenisKey = latest.effectiveTypeKey
                 )
             }
     }
@@ -644,6 +822,52 @@ object DailyExpenseEngine {
         return ensureRequiredCategories(parsed)
     }
 
+    fun expenseTypesToJsonArray(types: List<ExpenseTypeOption>): JSONArray {
+        val arr = JSONArray()
+        ensureRequiredExpenseTypes(types).forEach { type ->
+            val obj = JSONObject()
+            obj.put("key", type.key)
+            obj.put("label", type.label)
+            obj.put("role", type.role.key)
+            obj.put("isDefault", type.isDefault)
+            obj.put("isSystemPos", type.isSystemPos)
+            obj.put("sortOrder", type.sortOrder)
+            arr.put(obj)
+        }
+        return arr
+    }
+
+    fun expenseTypesFromJsonArray(arr: JSONArray?): List<ExpenseTypeOption> {
+        if (arr == null || arr.length() == 0) {
+            return defaultExpenseTypes()
+        }
+        val parsed = mutableListOf<ExpenseTypeOption>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val key = obj.optString("key", "").trim()
+            val label = obj.optString("label", "").trim()
+            if (key.isEmpty() || label.isEmpty()) continue
+            val isSys = obj.optBoolean("isSystemPos", key == TYPE_POS_KEY)
+            val role = if (isSys) {
+                ExpenseTypeRole.SYSTEM_POS
+            } else {
+                ExpenseTypeRole.fromKey(obj.optString("role", ExpenseTypeRole.PERSONAL.key))
+                    .let { if (it == ExpenseTypeRole.SYSTEM_POS) ExpenseTypeRole.PERSONAL else it }
+            }
+            parsed.add(
+                ExpenseTypeOption(
+                    key = key,
+                    label = label.take(30),
+                    role = role,
+                    isDefault = obj.optBoolean("isDefault", key == TYPE_PRIBADI_KEY || key == TYPE_JUALAN_KEY || isSys),
+                    isSystemPos = isSys,
+                    sortOrder = obj.optInt("sortOrder", i)
+                )
+            )
+        }
+        return ensureRequiredExpenseTypes(parsed)
+    }
+
     fun dailyExpensesToJsonArray(records: List<DailyExpenseRecord>): JSONArray {
         val arr = JSONArray()
         records.forEach { rec ->
@@ -654,7 +878,7 @@ object DailyExpenseEngine {
             obj.put("nama", rec.nama)
             obj.put("nominal", rec.nominal)
             obj.put("kategori_id", rec.kategoriId)
-            obj.put("jenis", rec.jenis.key)
+            obj.put("jenis", rec.effectiveTypeKey)
             obj.put("catatan", rec.catatan)
             if (rec.sumberPosId != null) {
                 obj.put("sumber_pos_id", rec.sumberPosId)
@@ -669,7 +893,8 @@ object DailyExpenseEngine {
 
     fun dailyExpensesFromJsonArray(
         arr: JSONArray?,
-        validCategoryIds: Set<String>
+        validCategoryIds: Set<String>,
+        expenseTypes: List<ExpenseTypeOption> = defaultExpenseTypes()
     ): List<DailyExpenseRecord> {
         if (arr == null || arr.length() == 0) return emptyList()
         val now = System.currentTimeMillis()
@@ -688,8 +913,9 @@ object DailyExpenseEngine {
             } else {
                 AllocationEngine.todayIso()
             }
-            val jenisRaw = obj.optString("jenis", obj.optString("type", DailyExpenseType.PRIBADI.key))
-            val jenis = DailyExpenseType.fromKey(jenisRaw)
+            val jenisRaw = obj.optString("jenis", obj.optString("type", TYPE_PRIBADI_KEY))
+            val resolvedType = resolveExpenseType(jenisRaw, expenseTypes)
+            val jenis = resolvedType.legacyType
             val rawKatId = obj.optString("kategori_id", obj.optString("kategoriId", "")).trim()
             val kategoriId = when {
                 jenis == DailyExpenseType.POS -> CAT_PEMBAYARAN_POS_ID
@@ -717,7 +943,8 @@ object DailyExpenseEngine {
                     jenis = jenis,
                     catatan = obj.optString("catatan", obj.optString("note", "")),
                     sumberPosId = sumberPosId,
-                    linkedPosExpenseId = linkedPosId
+                    linkedPosExpenseId = linkedPosId,
+                    jenisKey = resolvedType.key
                 )
             )
         }

@@ -42,8 +42,12 @@ data class RecurringTemplate(
     val note: String = "",
     val lastUsedDateIso: String? = null,
     val createdAtMillis: Long = System.currentTimeMillis(),
-    val updatedAtMillis: Long = System.currentTimeMillis()
+    val updatedAtMillis: Long = System.currentTimeMillis(),
+    val expenseTypeKey: String = expenseType.key
 ) {
+    val effectiveExpenseTypeKey: String
+        get() = expenseTypeKey.ifBlank { expenseType.key }
+
     fun isUsedOn(dateIso: String): Boolean = lastUsedDateIso == dateIso
 }
 

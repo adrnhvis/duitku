@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -118,6 +119,7 @@ import com.example.domain.RecurringAndCashCloseEngine
 import com.example.domain.ReminderEngine
 import com.example.domain.model.FiredReminderAlert
 import com.example.notification.AndroidNotificationPlatformAdapter
+import com.example.notification.AndroidReminderAlarmScheduler
 import com.example.notification.NotificationService
 import com.example.report.PdfReportGenerator
 import com.example.security.AndroidAppLockStorage
@@ -173,6 +175,7 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var biometricAdapter: AndroidBiometricPlatformAdapter
     private val widgetActionState = mutableStateOf<String?>(null)
+    private val notificationReminderTypeState = mutableStateOf<String?>(null)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -182,6 +185,10 @@ class MainActivity : ComponentActivity() {
         if (incomingAction != null) {
             widgetActionState.value = incomingAction
         }
+        val incomingNotificationType = extractNotificationReminderType(intent)
+        if (incomingNotificationType != null) {
+            notificationReminderTypeState.value = incomingNotificationType
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -189,6 +196,7 @@ class MainActivity : ComponentActivity() {
         // Configure Firebase App Check with launch intent before any UI, ViewModel, or Firebase call
         configureAppCheck(this, intent)
         widgetActionState.value = extractWidgetAction(intent)
+        notificationReminderTypeState.value = extractNotificationReminderType(intent)
         enableEdgeToEdge()
 
         val db = AppDatabase.getInstance(applicationContext)
@@ -196,7 +204,8 @@ class MainActivity : ComponentActivity() {
         val notificationService = NotificationService(
             platform = AndroidNotificationPlatformAdapter(applicationContext),
             remindersLoader = { repository.getRemindersOnce() },
-            onCheckTimestampUpdated = { millis -> repository.updateLastReminderCheckMillis(millis) }
+            onCheckTimestampUpdated = { millis -> repository.updateLastReminderCheckMillis(millis) },
+            alarmScheduler = AndroidReminderAlarmScheduler(applicationContext)
         )
         biometricAdapter = AndroidBiometricPlatformAdapter(applicationContext).apply {
             bindActivityContext(this@MainActivity)
@@ -256,6 +265,12 @@ class MainActivity : ComponentActivity() {
                     onWidgetActionConsumed = {
                         widgetActionState.value = null
                         intent?.removeExtra(AturDuitWidgetProvider.EXTRA_WIDGET_ACTION)
+                    },
+                    notificationReminderType = notificationReminderTypeState.value,
+                    onNotificationIntentConsumed = {
+                        notificationReminderTypeState.value = null
+                        intent?.removeExtra(AndroidNotificationPlatformAdapter.EXTRA_NOTIFICATION_REMINDER_TYPE)
+                        intent?.removeExtra(AndroidNotificationPlatformAdapter.EXTRA_NOTIFICATION_REMINDER_ID)
                     }
                 )
             }
@@ -264,6 +279,11 @@ class MainActivity : ComponentActivity() {
 
     private fun extractWidgetAction(launchIntent: Intent?): String? {
         return launchIntent?.getStringExtra(AturDuitWidgetProvider.EXTRA_WIDGET_ACTION)
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    private fun extractNotificationReminderType(launchIntent: Intent?): String? {
+        return launchIntent?.getStringExtra(AndroidNotificationPlatformAdapter.EXTRA_NOTIFICATION_REMINDER_TYPE)
             ?.takeIf { it.isNotBlank() }
     }
 
@@ -279,7 +299,9 @@ class MainActivity : ComponentActivity() {
 fun AturDuitApp(
     viewModel: AturDuitViewModel,
     widgetAction: String? = null,
-    onWidgetActionConsumed: () -> Unit = {}
+    onWidgetActionConsumed: () -> Unit = {},
+    notificationReminderType: String? = null,
+    onNotificationIntentConsumed: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -408,6 +430,13 @@ fun AturDuitApp(
         if (!widgetAction.isNullOrBlank()) {
             viewModel.handleWidgetLaunchAction(widgetAction)
             onWidgetActionConsumed()
+        }
+    }
+
+    LaunchedEffect(notificationReminderType) {
+        if (!notificationReminderType.isNullOrBlank()) {
+            viewModel.handleNotificationLaunchIntent(notificationReminderType)
+            onNotificationIntentConsumed()
         }
     }
 
@@ -916,6 +945,8 @@ fun AturDuitApp(
                                                 onCoverFromBufferClick = viewModel::coverShortfallsFromBuffer,
                                                 onAllocationScrollHandled = viewModel::consumeAllocationScroll,
                                                 onSaveDailyExpense = viewModel::saveDailyExpense,
+                                                onSaveExpenseType = viewModel::saveExpenseType,
+                                                onDeleteExpenseType = viewModel::deleteExpenseType,
                                                 onOpenQuickExpenseAi = {
                                                     viewModel.navigateToSidebar(AppDestination.QuickExpenseAi)
                                                 },
@@ -979,6 +1010,8 @@ fun AturDuitApp(
                                                 onExpenseCategoryFilterChange = viewModel::setExpenseCategoryFilter,
                                                 onSaveDailyExpense = viewModel::saveDailyExpense,
                                                 onDeleteDailyExpense = viewModel::deleteDailyExpense,
+                                                onSaveExpenseType = viewModel::saveExpenseType,
+                                                onDeleteExpenseType = viewModel::deleteExpenseType,
                                                 onOpenCategorySettings = {
                                                     viewModel.navigateToSidebar(AppDestination.Settings(SettingsSection.Categories))
                                                 },
@@ -1121,7 +1154,14 @@ fun AturDuitApp(
                                             onRenameExpenseCategory = viewModel::renameExpenseCategory,
                                             onUpdateExpenseCategoryLimit = viewModel::updateCategoryLimit,
                                             onDeleteExpenseCategory = viewModel::deleteExpenseCategory,
+                                            onSaveExpenseType = viewModel::saveExpenseType,
+                                            onDeleteExpenseType = viewModel::deleteExpenseType,
                                             onRequestNotificationPermission = viewModel::requestNotificationPermission,
+                                            onOpenExactAlarmSettings = {
+                                                openExactAlarmSettings(context) { msg ->
+                                                    viewModel.notifyMessage(msg)
+                                                }
+                                            },
                                             onEnableAppLock = viewModel::enableAppLock,
                                             onDisableAppLock = viewModel::disableAppLock,
                                             onChangeAppPin = viewModel::changeAppPin,
@@ -1556,5 +1596,27 @@ private fun openExternalUrl(
         context.startActivity(intent)
     }.onFailure {
         onError("Tidak ada browser yang tersedia untuk membuka tautan pembaruan.")
+    }
+}
+
+private fun openExactAlarmSettings(
+    context: Context,
+    onError: (String) -> Unit
+) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val exactIntent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+            data = "package:${context.packageName}".toUri()
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val openedExact = runCatching { context.startActivity(exactIntent) }.isSuccess
+        if (openedExact) return
+    }
+    val appDetailsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = "package:${context.packageName}".toUri()
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val openedDetails = runCatching { context.startActivity(appDetailsIntent) }.isSuccess
+    if (!openedDetails) {
+        onError("Buka Pengaturan HP > Aplikasi > Atur Duit Harian > Alarm & Pengingat.")
     }
 }

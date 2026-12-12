@@ -127,6 +127,35 @@ interface AppDao {
     @Query("DELETE FROM expense_categories")
     suspend fun deleteAllExpenseCategories()
 
+    // ==================== JENIS PENGELUARAN ====================
+
+    @Query("SELECT * FROM expense_types ORDER BY isSystemPos ASC, sortOrder ASC, label ASC")
+    fun observeExpenseTypes(): Flow<List<ExpenseTypeEntity>>
+
+    @Query("SELECT * FROM expense_types ORDER BY isSystemPos ASC, sortOrder ASC, label ASC")
+    suspend fun getExpenseTypesOnce(): List<ExpenseTypeEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertExpenseType(type: ExpenseTypeEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertExpenseTypes(types: List<ExpenseTypeEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMissingExpenseTypes(types: List<ExpenseTypeEntity>)
+
+    @Query("DELETE FROM expense_types WHERE key = :typeKey")
+    suspend fun deleteExpenseTypeByKey(typeKey: String)
+
+    @Query("DELETE FROM expense_types")
+    suspend fun deleteAllExpenseTypes()
+
+    @Query("UPDATE daily_expense_notes SET jenis = :targetTypeKey WHERE jenis = :oldTypeKey")
+    suspend fun reassignDailyExpenseType(oldTypeKey: String, targetTypeKey: String)
+
+    @Query("UPDATE recurring_templates SET expenseTypeKey = :targetTypeKey WHERE expenseTypeKey = :oldTypeKey")
+    suspend fun reassignRecurringTemplateExpenseType(oldTypeKey: String, targetTypeKey: String)
+
     @Query("SELECT * FROM daily_expense_notes ORDER BY tanggal DESC, waktuDicatat DESC")
     fun observeDailyExpenses(): Flow<List<DailyExpenseEntity>>
 
@@ -253,7 +282,8 @@ interface AppDao {
         dailyNotes: List<DailyNoteEntity> = emptyList(),
         recurringTemplates: List<RecurringTemplateEntity> = emptyList(),
         dailyCashCloses: List<DailyCashCloseEntity> = emptyList(),
-        balanceTransfers: List<BalanceTransferEntity> = emptyList()
+        balanceTransfers: List<BalanceTransferEntity> = emptyList(),
+        expenseTypes: List<ExpenseTypeEntity> = emptyList()
     ) {
         deleteAllHistory()
         deleteAllPositions()
@@ -261,6 +291,7 @@ interface AppDao {
         deleteAllExpenses()
         deleteAllDailyExpenses()
         deleteAllExpenseCategories()
+        deleteAllExpenseTypes()
         deleteAllDailyNotes()
         deleteAllRecurringTemplates()
         deleteAllDailyCashCloses()
@@ -278,6 +309,9 @@ interface AppDao {
         }
         if (expenseCategories.isNotEmpty()) {
             upsertExpenseCategories(expenseCategories)
+        }
+        if (expenseTypes.isNotEmpty()) {
+            upsertExpenseTypes(expenseTypes)
         }
         if (dailyExpenses.isNotEmpty()) {
             upsertDailyExpenses(dailyExpenses)

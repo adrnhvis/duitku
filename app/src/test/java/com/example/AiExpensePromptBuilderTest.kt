@@ -4,6 +4,8 @@ import com.example.ai.AiExpensePromptBuilder
 import com.example.domain.DailyExpenseEngine
 import com.example.domain.model.DailyExpenseType
 import com.example.domain.model.ExpenseCategory
+import com.example.domain.model.ExpenseTypeOption
+import com.example.domain.model.ExpenseTypeRole
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -144,5 +146,73 @@ class AiExpensePromptBuilderTest {
         )
         assertTrue(emptyParsed.items.isEmpty())
         assertEquals("Foto struk terlalu buram untuk dibaca.", emptyParsed.summaryNote)
+    }
+
+    @Test
+    fun `buildPrompt and parseExtractedExpensesJson handle renamed defaults and custom expense types`() {
+        val categories = DailyExpenseEngine.defaultCategories()
+        val customTypes = listOf(
+            ExpenseTypeOption(DailyExpenseEngine.TYPE_PRIBADI_KEY, "Rumah Tangga", ExpenseTypeRole.PERSONAL, isDefault = true, sortOrder = 0),
+            ExpenseTypeOption(DailyExpenseEngine.TYPE_JUALAN_KEY, "Modal Warung", ExpenseTypeRole.BUSINESS, isDefault = true, sortOrder = 1),
+            ExpenseTypeOption("type_kurir", "Ongkir & Kurir", ExpenseTypeRole.BUSINESS, isDefault = false, sortOrder = 2),
+            ExpenseTypeOption(DailyExpenseEngine.TYPE_POS_KEY, "Dari Pos", ExpenseTypeRole.SYSTEM_POS, isDefault = true, isSystemPos = true, sortOrder = 99)
+        )
+
+        val prompt = AiExpensePromptBuilder.buildPrompt(
+            userText = "Ongkir JNE 18rb dan susu 22rb",
+            hasReceiptImage = false,
+            categories = categories,
+            todayIso = "2026-12-03",
+            expenseTypes = customTypes
+        )
+        assertTrue(prompt.contains("key=\"${DailyExpenseEngine.TYPE_PRIBADI_KEY}\" -> label=\"Rumah Tangga\""))
+        assertTrue(prompt.contains("key=\"type_kurir\" -> label=\"Ongkir & Kurir\""))
+        assertFalse(prompt.contains("key=\"${DailyExpenseEngine.TYPE_POS_KEY}\""))
+
+        val rawJson = """
+            {
+              "items": [
+                {
+                  "nama": "Kirim Paket JNE",
+                  "nominal": 18000,
+                  "jenis": "type_kurir",
+                  "kategoriId": "${DailyExpenseEngine.CAT_TRANSPORT_ID}",
+                  "tanggalIso": "2026-12-03"
+                },
+                {
+                  "nama": "Susu UHT",
+                  "nominal": 22000,
+                  "jenis": "Rumah Tangga",
+                  "kategoriId": "${DailyExpenseEngine.CAT_MINUM_ID}",
+                  "tanggalIso": "2026-12-03"
+                },
+                {
+                  "nama": "Coba System Type",
+                  "nominal": 10000,
+                  "jenis": "pos",
+                  "kategoriId": "${DailyExpenseEngine.CAT_LAINNYA_ID}",
+                  "tanggalIso": "2026-12-03"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = AiExpensePromptBuilder.parseExtractedExpensesJson(
+            jsonString = rawJson,
+            categories = categories,
+            todayIso = "2026-12-03",
+            expenseTypes = customTypes
+        )
+        assertEquals(3, parsed.items.size)
+
+        assertEquals("type_kurir", parsed.items[0].effectiveTypeKey)
+        assertEquals(DailyExpenseType.JUALAN, parsed.items[0].jenis)
+
+        assertEquals(DailyExpenseEngine.TYPE_PRIBADI_KEY, parsed.items[1].effectiveTypeKey)
+        assertEquals(DailyExpenseType.PRIBADI, parsed.items[1].jenis)
+
+        // System 'pos' type tidak boleh dipilih sebagai jenis catatan manual AI
+        assertEquals(DailyExpenseEngine.TYPE_PRIBADI_KEY, parsed.items[2].effectiveTypeKey)
+        assertEquals(DailyExpenseType.PRIBADI, parsed.items[2].jenis)
     }
 }

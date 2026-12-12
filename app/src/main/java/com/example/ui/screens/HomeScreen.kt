@@ -80,6 +80,7 @@ import com.example.domain.model.AllocationResult
 import com.example.domain.model.DailyExpenseType
 import com.example.domain.model.DailyHistoryEntry
 import com.example.domain.model.DailyIncomeGroup
+import com.example.domain.model.ExpenseTypeRole
 import com.example.ui.components.AnimatedMoneyText
 import com.example.ui.components.DailyCashCloseSheet
 import com.example.ui.components.ExpenseSheet
@@ -120,8 +121,11 @@ fun HomeScreen(
         tanggal: String,
         catatan: String,
         fromTemplateId: String?,
-        sumberPosId: String?
-    ) -> String? = { _, _, _, _, _, _, _, _, _ -> null },
+        sumberPosId: String?,
+        jenisKey: String
+    ) -> String? = { _, _, _, _, _, _, _, _, _, _ -> null },
+    onSaveExpenseType: (editKey: String?, label: String, role: ExpenseTypeRole) -> String? = { _, _, _ -> null },
+    onDeleteExpenseType: (typeKey: String, reassignTargetKey: String) -> Unit = { _, _ -> },
     onOpenQuickExpenseAi: () -> Unit = {},
     onOpenDailyNotes: () -> Unit = {},
     onSaveDailyCashClose: (dateIso: String, openingCash: Long, actualCash: Long, note: String) -> String? = { _, _, _, _ -> null },
@@ -206,10 +210,13 @@ fun HomeScreen(
             editingRecord = null,
             categories = uiState.expenseCategories,
             existingRecords = uiState.dailyExpenses,
+            expenseTypes = uiState.expenseTypes,
             bufferBalance = uiState.snapshot.bufferBalance,
             jajanBalance = uiState.snapshot.jajanBalance,
+            onSaveExpenseType = onSaveExpenseType,
+            onDeleteExpenseType = onDeleteExpenseType,
             onDismiss = { showExpenseSheet = false },
-            onSave = { editId, nama, nominal, jenis, kategoriId, tanggal, catatan, sumberPosId ->
+            onSave = { editId, nama, nominal, jenis, kategoriId, tanggal, catatan, sumberPosId, jenisKey ->
                 val err = onSaveDailyExpense(
                     editId,
                     nama,
@@ -219,7 +226,8 @@ fun HomeScreen(
                     tanggal,
                     catatan,
                     null,
-                    sumberPosId
+                    sumberPosId,
+                    jenisKey
                 )
                 if (err == null) {
                     showExpenseSheet = false

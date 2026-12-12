@@ -67,6 +67,7 @@ import com.example.domain.DailyExpenseEngine
 import com.example.domain.RecurringAndCashCloseEngine
 import com.example.domain.model.DailyExpenseType
 import com.example.domain.model.ExpenseCategory
+import com.example.domain.model.ExpenseTypeOption
 import com.example.domain.model.RecurringFlowType
 import com.example.domain.model.RecurringFrequency
 import com.example.domain.model.RecurringTemplate
@@ -326,6 +327,7 @@ private fun RecurringTemplatePillCard(
 fun RecurringTemplateEditorSheet(
     editingTemplate: RecurringTemplate?,
     categories: List<ExpenseCategory>,
+    expenseTypes: List<ExpenseTypeOption> = DailyExpenseEngine.defaultExpenseTypes(),
     onDismiss: () -> Unit,
     onSave: (
         editId: String?,
@@ -335,7 +337,8 @@ fun RecurringTemplateEditorSheet(
         expenseType: DailyExpenseType,
         kategoriId: String,
         frequency: RecurringFrequency,
-        note: String
+        note: String,
+        expenseTypeKey: String
     ) -> String?,
     onDelete: ((String) -> Unit)? = null
 ) {
@@ -343,6 +346,9 @@ fun RecurringTemplateEditorSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val manualCategories = remember(categories) {
         DailyExpenseEngine.manualCategories(categories)
+    }
+    val manualTypes = remember(expenseTypes) {
+        DailyExpenseEngine.manualExpenseTypes(expenseTypes)
     }
     val defaultCategoryId = remember(manualCategories) {
         manualCategories.firstOrNull()?.id ?: DailyExpenseEngine.CAT_LAINNYA_ID
@@ -355,14 +361,18 @@ fun RecurringTemplateEditorSheet(
     var flowType by remember(editingTemplate?.id) {
         mutableStateOf(editingTemplate?.flowType ?: RecurringFlowType.EXPENSE)
     }
-    var expenseType by remember(editingTemplate?.id) {
-        mutableStateOf(
-            if (editingTemplate?.expenseType == DailyExpenseType.JUALAN) {
-                DailyExpenseType.JUALAN
-            } else {
-                DailyExpenseType.PRIBADI
-            }
+    var selectedTypeKey by remember(editingTemplate?.id) {
+        val rawKey = editingTemplate?.effectiveExpenseTypeKey
+        val resolved = DailyExpenseEngine.resolveExpenseType(
+            typeKey = if (rawKey == DailyExpenseEngine.TYPE_POS_KEY) DailyExpenseEngine.TYPE_PRIBADI_KEY else rawKey,
+            expenseTypes = manualTypes
         )
+        mutableStateOf(if (resolved.isSystemPos) DailyExpenseEngine.TYPE_PRIBADI_KEY else resolved.key)
+    }
+    val activeTypeOption = remember(selectedTypeKey, manualTypes) {
+        manualTypes.find { it.key == selectedTypeKey }
+            ?: manualTypes.firstOrNull()
+            ?: DailyExpenseEngine.defaultExpenseTypes().first()
     }
     var kategoriId by remember(editingTemplate?.id, manualCategories) {
         val candidate = editingTemplate?.kategoriId
@@ -465,7 +475,7 @@ fun RecurringTemplateEditorSheet(
                                     name = presetName
                                     amountDigits = presetAmount.toString()
                                     flowType = RecurringFlowType.EXPENSE
-                                    expenseType = presetExpType
+                                    selectedTypeKey = presetExpType.key
                                     errorMsg = null
                                 },
                                 label = { Text(presetName) },
@@ -577,14 +587,15 @@ fun RecurringTemplateEditorSheet(
                         text = "Jenis Pengeluaran",
                         style = MaterialTheme.typography.labelLarge
                     )
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        listOf(DailyExpenseType.PRIBADI, DailyExpenseType.JUALAN).forEach { type ->
+                        manualTypes.forEach { type ->
                             FilterChip(
-                                selected = expenseType == type,
-                                onClick = { expenseType = type },
+                                selected = activeTypeOption.key == type.key,
+                                onClick = { selectedTypeKey = type.key },
                                 label = { Text(type.label) },
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
@@ -652,10 +663,11 @@ fun RecurringTemplateEditorSheet(
                             name,
                             amt,
                             flowType,
-                            expenseType,
+                            activeTypeOption.legacyType,
                             kategoriId,
                             frequency,
-                            note
+                            note,
+                            activeTypeOption.key
                         )
                         if (err == null) {
                             onDismiss()

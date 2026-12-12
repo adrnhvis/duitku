@@ -1378,7 +1378,8 @@ object AllocationEngine {
         dailyNotes: List<com.example.domain.model.DailyNote> = emptyList(),
         recurringTemplates: List<com.example.domain.model.RecurringTemplate> = emptyList(),
         dailyCashCloses: List<com.example.domain.model.DailyCashCloseRecord> = emptyList(),
-        balanceTransfers: List<com.example.domain.model.BalanceTransferRecord> = emptyList()
+        balanceTransfers: List<com.example.domain.model.BalanceTransferRecord> = emptyList(),
+        expenseTypes: List<com.example.domain.model.ExpenseTypeOption> = emptyList()
     ): String {
         val root = JSONObject(snapshotToBackupJson(snapshot))
         val remArr = JSONArray()
@@ -1390,6 +1391,12 @@ object AllocationEngine {
         } else {
             DailyExpenseEngine.ensureRequiredCategories(expenseCategories)
         }
+        val typesToSave = if (expenseTypes.isEmpty()) {
+            DailyExpenseEngine.defaultExpenseTypes()
+        } else {
+            DailyExpenseEngine.ensureRequiredExpenseTypes(expenseTypes)
+        }
+        root.put("expenseTypes", DailyExpenseEngine.expenseTypesToJsonArray(typesToSave))
         root.put("expenseCategories", DailyExpenseEngine.categoriesToJsonArray(categoriesToSave))
         root.put("dailyExpenses", DailyExpenseEngine.dailyExpensesToJsonArray(dailyExpenses))
 
@@ -1417,7 +1424,7 @@ object AllocationEngine {
                 put("name", tpl.name)
                 put("defaultAmount", tpl.defaultAmount)
                 put("flowTypeKey", tpl.flowType.key)
-                put("expenseTypeKey", tpl.expenseType.key)
+                put("expenseTypeKey", tpl.effectiveExpenseTypeKey)
                 put("kategoriId", tpl.kategoriId)
                 put("frequencyKey", tpl.frequency.key)
                 put("note", tpl.note)
@@ -1484,11 +1491,13 @@ object AllocationEngine {
             }
         }
         val lastCheck = root.optLong("lastReminderCheckMillis", 0L).coerceAtLeast(0L)
+        val expenseTypes = DailyExpenseEngine.expenseTypesFromJsonArray(root.optJSONArray("expenseTypes"))
         val categories = DailyExpenseEngine.categoriesFromJsonArray(root.optJSONArray("expenseCategories"))
         val validCategoryIds = categories.map { it.id }.toSet()
         val dailyExpenses = DailyExpenseEngine.dailyExpensesFromJsonArray(
             arr = root.optJSONArray("dailyExpenses"),
-            validCategoryIds = validCategoryIds
+            validCategoryIds = validCategoryIds,
+            expenseTypes = expenseTypes
         )
 
         val notesArr = root.optJSONArray("dailyNotes")
@@ -1531,11 +1540,14 @@ object AllocationEngine {
                 if (name.isEmpty() || amount <= 0L) continue
                 val rawCat = tObj.optString("kategoriId", DailyExpenseEngine.CAT_LAINNYA_ID)
                 val safeCat = if (rawCat in validCategoryIds) rawCat else DailyExpenseEngine.CAT_LAINNYA_ID
-                val parsedExpType = com.example.domain.model.DailyExpenseType.fromKey(tObj.optString("expenseTypeKey", "pribadi"))
-                val safeExpType = if (parsedExpType == com.example.domain.model.DailyExpenseType.POS) {
-                    com.example.domain.model.DailyExpenseType.PRIBADI
+                val resolvedType = DailyExpenseEngine.resolveExpenseType(
+                    typeKey = tObj.optString("expenseTypeKey", DailyExpenseEngine.TYPE_PRIBADI_KEY),
+                    expenseTypes = expenseTypes
+                )
+                val safeOption = if (resolvedType.isSystemPos) {
+                    DailyExpenseEngine.resolveExpenseType(DailyExpenseEngine.TYPE_PRIBADI_KEY, expenseTypes)
                 } else {
-                    parsedExpType
+                    resolvedType
                 }
                 val lastUsedRaw = tObj.optString("lastUsedDateIso", "").trim()
                 val lastUsed = if (lastUsedRaw.isEmpty()) null else sanitizeIsoDateOrFallback(lastUsedRaw, "")
@@ -1548,13 +1560,14 @@ object AllocationEngine {
                         name = name,
                         defaultAmount = amount,
                         flowType = com.example.domain.model.RecurringFlowType.fromKey(tObj.optString("flowTypeKey", "expense")),
-                        expenseType = safeExpType,
+                        expenseType = safeOption.legacyType,
                         kategoriId = safeCat,
                         frequency = com.example.domain.model.RecurringFrequency.fromKey(tObj.optString("frequencyKey", "daily")),
                         note = tObj.optString("note", "").trim(),
                         lastUsedDateIso = lastUsed,
                         createdAtMillis = created,
-                        updatedAtMillis = updated
+                        updatedAtMillis = updated,
+                        expenseTypeKey = safeOption.key
                     )
                 )
             }
@@ -1628,7 +1641,8 @@ object AllocationEngine {
             dailyNotes = dailyNotes,
             recurringTemplates = recurringTemplates,
             dailyCashCloses = dailyCashCloses,
-            balanceTransfers = balanceTransfers
+            balanceTransfers = balanceTransfers,
+            expenseTypes = expenseTypes
         )
     }
 

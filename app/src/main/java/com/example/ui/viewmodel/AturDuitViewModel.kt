@@ -42,6 +42,8 @@ import com.example.domain.model.DailyExpenseRecord
 import com.example.domain.model.DailyExpenseType
 import com.example.domain.model.DailyNote
 import com.example.domain.model.ExpenseCategory
+import com.example.domain.model.ExpenseTypeOption
+import com.example.domain.model.ExpenseTypeRole
 import com.example.domain.model.FiredReminderAlert
 import com.example.domain.model.GlobalSearchKind
 import com.example.domain.model.GlobalSearchResult
@@ -219,6 +221,8 @@ data class AturDuitUiState(
     val activeBannerAlert: FiredReminderAlert? = null,
     val missedRemindersOnLaunch: List<FiredReminderAlert> = emptyList(),
     val notificationPermissionStatus: NotificationPermissionStatus = NotificationPermissionStatus.DENIED,
+    val exactAlarmGranted: Boolean = true,
+    val isExactAlarmSettingSupported: Boolean = false,
     val scheduledNotificationCount: Int = 0,
     // Isolated App Lock State (never exported)
     val appLockState: AppLockState = AppLockState(),
@@ -234,8 +238,9 @@ data class AturDuitUiState(
     // Catatan Pengeluaran Harian & Kategori (murni catatan)
     val dailyExpenses: List<DailyExpenseRecord> = emptyList(),
     val expenseCategories: List<ExpenseCategory> = DailyExpenseEngine.defaultCategories(),
+    val expenseTypes: List<ExpenseTypeOption> = DailyExpenseEngine.defaultExpenseTypes(),
     val selectedExpenseMonthIso: String = AllocationEngine.currentMonthIso(),
-    val expenseTypeFilter: DailyExpenseType? = null,
+    val expenseTypeFilter: String? = null,
     val expenseSourceFilterId: String? = null,
     val expenseCategoryFilterId: String? = null,
     // AI Personalized Financial Advice
@@ -358,6 +363,8 @@ class AturDuitViewModel(
     private val _uiState = MutableStateFlow(
         AturDuitUiState(
             notificationPermissionStatus = notificationService.permissionStatus.value,
+            exactAlarmGranted = notificationService.exactAlarmGranted.value,
+            isExactAlarmSettingSupported = notificationService.isExactAlarmSettingSupported,
             appLockState = initialLockState,
             lockoutRemainingSeconds = appLockService.remainingLockoutSeconds(),
             lockSessionId = if (initialLockState.isLocked) 1L else 0L,
@@ -383,6 +390,7 @@ class AturDuitViewModel(
     private var lastUserInteractionMillis: Long = System.currentTimeMillis()
     private var pendingLockedBannerAlert: FiredReminderAlert? = null
     private var pendingWidgetLaunchAction: String? = null
+    private var pendingNotificationReminderTypeKey: String? = null
     private val transactionLock = Any()
     private var transactionInFlight: Boolean = false
     private var appUpdateDownloadJob: Job? = null
@@ -434,6 +442,7 @@ class AturDuitViewModel(
             repository.ensureInitialized()
             checkMissedRemindersOnStartup()
             notificationService.rescheduleAll()
+            notificationService.checkDueSchedules()
             notificationService.startPolling(viewModelScope)
             val updateCfg = _uiState.value.appUpdateConfig
             if (updateCfg.autoCheckEnabled) {
@@ -537,6 +546,14 @@ class AturDuitViewModel(
         }
 
         viewModelScope.launch {
+            repository.expenseTypesFlow.collect { types ->
+                _uiState.update { state ->
+                    state.copy(expenseTypes = types)
+                }
+            }
+        }
+
+        viewModelScope.launch {
             repository.dailyNotesFlow.collect { notes ->
                 _uiState.update { state ->
                     state.copy(dailyNotes = notes)
@@ -563,6 +580,12 @@ class AturDuitViewModel(
         viewModelScope.launch {
             notificationService.permissionStatus.collect { status ->
                 _uiState.update { it.copy(notificationPermissionStatus = status) }
+            }
+        }
+
+        viewModelScope.launch {
+            notificationService.exactAlarmGranted.collect { granted ->
+                _uiState.update { it.copy(exactAlarmGranted = granted) }
             }
         }
 
@@ -905,9 +928,9 @@ class AturDuitViewModel(
         _uiState.update { it.copy(selectedExpenseMonthIso = monthIso) }
     }
 
-    fun setExpenseTypeFilter(type: DailyExpenseType?) {
+    fun setExpenseTypeFilter(typeKey: String?) {
         onUserInteraction()
-        _uiState.update { it.copy(expenseTypeFilter = type) }
+        _uiState.update { it.copy(expenseTypeFilter = typeKey?.takeIf { k -> k.isNotBlank() }) }
     }
 
     fun setExpenseSourceFilter(sourceId: String?) {
@@ -929,12 +952,30 @@ class AturDuitViewModel(
         tanggal: String,
         catatan: String,
         fromTemplateId: String? = null,
-        sumberPosId: String? = null
+        sumberPosId: String? = null,
+        jenisKey: String = jenis.key
     ): String? {
         val cleanName = nama.trim()
         if (cleanName.isEmpty()) return "Nama pengeluaran wajib diisi."
         if (nominal <= 0L) return "Masukkan nominal yang valid (lebih dari Rp 0)."
-        val safeJenis = if (jenis == DailyExpenseType.POS) DailyExpenseType.PRIBADI else jenis
+        val requestedKey = jenisKey.ifBlank { jenis.key }
+        val safeType = DailyExpenseEngine.resolveExpenseType(
+            typeKey = if (requestedKey.equals(DailyExpenseEngine.TYPE_POS_KEY, ignoreCase = true)) {
+                DailyExpenseEngine.TYPE_PRIBADI_KEY
+            } else {
+                requestedKey
+            },
+            expenseTypes = _uiState.value.expenseTypes
+        ).let { resolved ->
+            if (resolved.isSystemPos) {
+                DailyExpenseEngine.resolveExpenseType(
+                    DailyExpenseEngine.TYPE_PRIBADI_KEY,
+                    _uiState.value.expenseTypes
+                )
+            } else {
+                resolved
+            }
+        }
         val cleanDate = tanggal.ifBlank { AllocationEngine.todayIso() }
         val cleanSourceId = sumberPosId?.takeIf { DailyExpenseEngine.isBalanceSource(it) }
 
@@ -961,10 +1002,11 @@ class AturDuitViewModel(
             nama = cleanName,
             nominal = nominal,
             kategoriId = kategoriId.ifBlank { DailyExpenseEngine.CAT_LAINNYA_ID },
-            jenis = safeJenis,
+            jenis = safeType.legacyType,
             catatan = catatan.trim(),
             sumberPosId = cleanSourceId,
-            linkedPosExpenseId = null
+            linkedPosExpenseId = null,
+            jenisKey = safeType.key
         )
 
         launchSingleFlightTransaction {
@@ -1122,6 +1164,86 @@ class AturDuitViewModel(
                 }
             }
             emitMessage("Kategori \"${target.nama}\" dihapus.")
+        }
+    }
+
+    fun saveExpenseType(
+        editKey: String?,
+        label: String,
+        role: ExpenseTypeRole
+    ): String? {
+        onUserInteraction()
+        val currentTypes = _uiState.value.expenseTypes
+        val cleanEditKey = editKey?.trim()?.takeIf { it.isNotEmpty() }
+        val error = DailyExpenseEngine.validateExpenseTypeLabel(
+            label = label,
+            existing = currentTypes,
+            editingKey = cleanEditKey
+        )
+        if (error != null) return error
+
+        val safeRole = if (role == ExpenseTypeRole.SYSTEM_POS) ExpenseTypeRole.PERSONAL else role
+        val option = if (cleanEditKey == null) {
+            val maxOrder = currentTypes.filterNot { it.isSystemPos }.maxOfOrNull { it.sortOrder } ?: 1
+            ExpenseTypeOption(
+                key = "type-${UUID.randomUUID().toString().take(8)}",
+                label = label.trim(),
+                role = safeRole,
+                isDefault = false,
+                isSystemPos = false,
+                sortOrder = maxOrder + 1
+            )
+        } else {
+            val existing = currentTypes.find { it.key == cleanEditKey }
+                ?: return "Jenis pengeluaran tidak ditemukan."
+            if (!DailyExpenseEngine.canEditExpenseType(existing)) {
+                return "Jenis sistem ini tidak dapat diubah."
+            }
+            existing.copy(
+                label = label.trim(),
+                role = if (DailyExpenseEngine.canChangeExpenseTypeRole(existing)) safeRole else existing.role
+            )
+        }
+
+        launchSingleFlightTransaction {
+            repository.saveExpenseType(option)
+            emitMessage(
+                if (cleanEditKey == null) {
+                    "Jenis pengeluaran \"${option.label}\" ditambahkan."
+                } else {
+                    "Jenis pengeluaran \"${option.label}\" diperbarui."
+                }
+            )
+        }
+        return null
+    }
+
+    fun deleteExpenseType(typeKey: String, reassignTargetKey: String) {
+        onUserInteraction()
+        val currentTypes = _uiState.value.expenseTypes
+        val target = currentTypes.find { it.key == typeKey } ?: return
+        if (!DailyExpenseEngine.canDeleteExpenseType(target)) {
+            emitMessage("Jenis bawaan \"${target.label}\" tidak dapat dihapus.")
+            return
+        }
+        val remainingManual = currentTypes.filter { it.key != typeKey && !it.isSystemPos }
+        val safeTarget = remainingManual.find { it.key == reassignTargetKey }
+            ?: remainingManual.find { it.key == DailyExpenseEngine.TYPE_PRIBADI_KEY }
+            ?: DailyExpenseEngine.defaultExpenseTypes().first()
+
+        launchSingleFlightTransaction {
+            repository.deleteExpenseTypeAndReassign(
+                typeKey = typeKey,
+                targetTypeKey = safeTarget.key
+            )
+            _uiState.update { state ->
+                if (state.expenseTypeFilter == typeKey) {
+                    state.copy(expenseTypeFilter = null)
+                } else {
+                    state
+                }
+            }
+            emitMessage("Jenis \"${target.label}\" dihapus & catatan dipindahkan ke ${safeTarget.label}.")
         }
     }
 
@@ -1545,6 +1667,7 @@ class AturDuitViewModel(
                 return@launchSingleFlightTransaction
             }
             notificationService.rescheduleAll()
+            notificationService.checkDueSchedules()
             _uiState.update { it.copy(reminderCheckNowMillis = System.currentTimeMillis()) }
             val msg = when {
                 editId != null -> "Pengingat diperbarui."
@@ -1563,6 +1686,7 @@ class AturDuitViewModel(
         launchSingleFlightTransaction {
             val nextRecurring = repository.toggleReminderStatus(reminderId)
             notificationService.rescheduleAll()
+            notificationService.checkDueSchedules()
             _uiState.update { it.copy(reminderCheckNowMillis = System.currentTimeMillis()) }
             if (nextRecurring != null) {
                 emitMessage(
@@ -1577,6 +1701,7 @@ class AturDuitViewModel(
             repository.deleteReminder(reminderId)
             notificationService.cancelReminder(reminderId)
             notificationService.rescheduleAll()
+            notificationService.checkDueSchedules()
             emitMessage("Pengingat dihapus.")
         }
     }
@@ -1602,6 +1727,7 @@ class AturDuitViewModel(
                 paymentNote = paymentNote
             )
             notificationService.rescheduleAll()
+            notificationService.checkDueSchedules()
             _uiState.update { it.copy(reminderCheckNowMillis = System.currentTimeMillis()) }
             if (outcome != null) {
                 val updated = outcome.updatedReminder
@@ -1671,6 +1797,24 @@ class AturDuitViewModel(
         _uiState.update { it.copy(missedRemindersOnLaunch = emptyList()) }
     }
 
+    fun handleNotificationLaunchIntent(reminderTypeKey: String?) {
+        val clean = reminderTypeKey?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        if (_uiState.value.appLockState.isLocked) {
+            pendingNotificationReminderTypeKey = clean
+            return
+        }
+        applyNotificationLaunchIntent(clean)
+    }
+
+    private fun applyNotificationLaunchIntent(reminderTypeKey: String) {
+        val type = ReminderType.fromKey(reminderTypeKey)
+        if (type.isDebtOrReceivable) {
+            openDebtsAndReceivables(type)
+        } else {
+            selectTab(AppTab.Tasks)
+        }
+    }
+
     // ==================== APP LOCK / KEAMANAN ====================
 
     fun bindBiometricActivityContext(context: Context?) {
@@ -1725,6 +1869,11 @@ class AturDuitViewModel(
         if (!shouldLock) {
             lastUserInteractionMillis = now
         }
+        viewModelScope.launch {
+            notificationService.refreshPermissionStatus()
+            notificationService.rescheduleAll()
+            notificationService.checkDueSchedules()
+        }
     }
 
     fun triggerAutoBiometricPromptIfEligible() {
@@ -1766,6 +1915,8 @@ class AturDuitViewModel(
                 pendingLockedBannerAlert = null
                 val bufferedWidgetAction = pendingWidgetLaunchAction
                 pendingWidgetLaunchAction = null
+                val bufferedNotificationType = pendingNotificationReminderTypeKey
+                pendingNotificationReminderTypeKey = null
                 _uiState.update {
                     it.copy(
                         appLockState = it.appLockState.copy(isLocked = false, failedAttempts = 0),
@@ -1777,6 +1928,8 @@ class AturDuitViewModel(
                 }
                 if (bufferedWidgetAction != null) {
                     applyWidgetLaunchAction(bufferedWidgetAction)
+                } else if (bufferedNotificationType != null) {
+                    applyNotificationLaunchIntent(bufferedNotificationType)
                 }
             }
             is PinVerifyOutcome.WrongPin -> {
@@ -1822,6 +1975,8 @@ class AturDuitViewModel(
                 pendingLockedBannerAlert = null
                 val bufferedWidgetAction = pendingWidgetLaunchAction
                 pendingWidgetLaunchAction = null
+                val bufferedNotificationType = pendingNotificationReminderTypeKey
+                pendingNotificationReminderTypeKey = null
                 _uiState.update {
                     it.copy(
                         appLockState = it.appLockState.copy(isLocked = false, failedAttempts = 0),
@@ -1833,6 +1988,8 @@ class AturDuitViewModel(
                 }
                 if (bufferedWidgetAction != null) {
                     applyWidgetLaunchAction(bufferedWidgetAction)
+                } else if (bufferedNotificationType != null) {
+                    applyNotificationLaunchIntent(bufferedNotificationType)
                 }
             },
             onCancelled = {
@@ -1990,7 +2147,8 @@ class AturDuitViewModel(
             dailyNotes = state.dailyNotes,
             recurringTemplates = state.recurringTemplates,
             dailyCashCloses = state.dailyCashCloses,
-            balanceTransfers = state.balanceTransfers
+            balanceTransfers = state.balanceTransfers,
+            expenseTypes = state.expenseTypes
         )
     }
 
@@ -2207,7 +2365,8 @@ class AturDuitViewModel(
                     userText = text,
                     receiptBitmap = receiptBitmap,
                     categories = _uiState.value.expenseCategories,
-                    todayIso = AllocationEngine.todayIso()
+                    todayIso = AllocationEngine.todayIso(),
+                    expenseTypes = _uiState.value.expenseTypes
                 )
                 if (result.items.isEmpty()) {
                     _uiState.update {
@@ -2290,12 +2449,30 @@ class AturDuitViewModel(
         kategoriId: String,
         tanggalIso: String,
         catatan: String,
-        cashSourcePosId: String?
+        cashSourcePosId: String?,
+        jenisKey: String = jenis.key
     ): String? {
         val cleanName = nama.trim()
         if (cleanName.isEmpty()) return "Nama item wajib diisi."
         if (nominal <= 0L) return "Nominal harus lebih dari Rp 0."
-        val safeJenis = if (jenis == DailyExpenseType.POS) DailyExpenseType.PRIBADI else jenis
+        val requestedKey = jenisKey.ifBlank { jenis.key }
+        val safeType = DailyExpenseEngine.resolveExpenseType(
+            typeKey = if (requestedKey.equals(DailyExpenseEngine.TYPE_POS_KEY, ignoreCase = true)) {
+                DailyExpenseEngine.TYPE_PRIBADI_KEY
+            } else {
+                requestedKey
+            },
+            expenseTypes = _uiState.value.expenseTypes
+        ).let { resolved ->
+            if (resolved.isSystemPos) {
+                DailyExpenseEngine.resolveExpenseType(
+                    DailyExpenseEngine.TYPE_PRIBADI_KEY,
+                    _uiState.value.expenseTypes
+                )
+            } else {
+                resolved
+            }
+        }
         val cleanDate = tanggalIso.ifBlank { AllocationEngine.todayIso() }
         val cleanKategori = kategoriId.ifBlank { DailyExpenseEngine.CAT_LAINNYA_ID }
 
@@ -2306,11 +2483,12 @@ class AturDuitViewModel(
                     item.copy(
                         nama = cleanName,
                         nominal = nominal,
-                        jenis = safeJenis,
+                        jenis = safeType.legacyType,
                         kategoriId = cleanKategori,
                         tanggalIso = cleanDate,
                         catatan = catatan.trim(),
-                        cashSourcePosId = cashSourcePosId?.takeIf { it.isNotBlank() }
+                        cashSourcePosId = cashSourcePosId?.takeIf { it.isNotBlank() },
+                        jenisKey = safeType.key
                     )
                 } else {
                     item
@@ -2352,7 +2530,8 @@ class AturDuitViewModel(
                         kategoriId = draft.kategoriId,
                         tanggalIso = draft.tanggalIso,
                         catatan = draft.catatan,
-                        cashSourcePosId = draft.cashSourcePosId
+                        cashSourcePosId = draft.cashSourcePosId,
+                        jenisKey = draft.effectiveTypeKey
                     )
                 )
             )
@@ -2393,7 +2572,8 @@ class AturDuitViewModel(
                         kategoriId = draft.kategoriId,
                         tanggalIso = draft.tanggalIso,
                         catatan = draft.catatan,
-                        cashSourcePosId = draft.cashSourcePosId
+                        cashSourcePosId = draft.cashSourcePosId,
+                        jenisKey = draft.effectiveTypeKey
                     )
                 }
             )
@@ -2745,7 +2925,8 @@ class AturDuitViewModel(
         expenseType: DailyExpenseType,
         kategoriId: String,
         frequency: RecurringFrequency,
-        note: String
+        note: String,
+        expenseTypeKey: String = expenseType.key
     ): String? {
         onUserInteraction()
         val cleanName = name.trim().take(80)
@@ -2754,19 +2935,37 @@ class AturDuitViewModel(
 
         val now = System.currentTimeMillis()
         val existing = editId?.let { id -> _uiState.value.recurringTemplates.find { it.id == id } }
-        val safeExpenseType = if (expenseType == DailyExpenseType.POS) DailyExpenseType.PRIBADI else expenseType
+        val requestedKey = expenseTypeKey.ifBlank { expenseType.key }
+        val safeType = DailyExpenseEngine.resolveExpenseType(
+            typeKey = if (requestedKey.equals(DailyExpenseEngine.TYPE_POS_KEY, ignoreCase = true)) {
+                DailyExpenseEngine.TYPE_PRIBADI_KEY
+            } else {
+                requestedKey
+            },
+            expenseTypes = _uiState.value.expenseTypes
+        ).let { resolved ->
+            if (resolved.isSystemPos) {
+                DailyExpenseEngine.resolveExpenseType(
+                    DailyExpenseEngine.TYPE_PRIBADI_KEY,
+                    _uiState.value.expenseTypes
+                )
+            } else {
+                resolved
+            }
+        }
         val template = RecurringTemplate(
             id = existing?.id ?: "tpl-${UUID.randomUUID()}",
             name = cleanName,
             defaultAmount = defaultAmount,
             flowType = flowType,
-            expenseType = safeExpenseType,
+            expenseType = safeType.legacyType,
             kategoriId = kategoriId.ifBlank { DailyExpenseEngine.CAT_LAINNYA_ID },
             frequency = frequency,
             note = note.trim().take(200),
             lastUsedDateIso = existing?.lastUsedDateIso,
             createdAtMillis = existing?.createdAtMillis ?: now,
-            updatedAtMillis = now
+            updatedAtMillis = now,
+            expenseTypeKey = safeType.key
         )
         viewModelScope.launch {
             repository.upsertRecurringTemplate(template)

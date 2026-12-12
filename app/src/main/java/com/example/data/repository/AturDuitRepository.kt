@@ -12,6 +12,7 @@ import com.example.data.local.DailyExpenseEntity
 import com.example.data.local.DailyNoteEntity
 import com.example.data.local.ExpenseCategoryEntity
 import com.example.data.local.ExpenseEntity
+import com.example.data.local.ExpenseTypeEntity
 import com.example.data.local.HistoryEntryEntity
 import com.example.data.local.PositionEntity
 import com.example.data.local.RecurringTemplateEntity
@@ -41,6 +42,8 @@ import com.example.domain.model.DebtPaymentCashMode
 import com.example.domain.model.DebtPaymentCashOption
 import com.example.domain.model.ExpenseCategory
 import com.example.domain.model.ExpenseEntry
+import com.example.domain.model.ExpenseTypeOption
+import com.example.domain.model.ExpenseTypeRole
 import com.example.domain.model.FullBackupData
 import com.example.domain.model.InstallmentPaymentOutcome
 import com.example.domain.model.RecurringFlowType
@@ -63,7 +66,8 @@ data class ConfirmedAiExpenseInput(
     val kategoriId: String,
     val tanggalIso: String,
     val catatan: String,
-    val cashSourcePosId: String? = null
+    val cashSourcePosId: String? = null,
+    val jenisKey: String = jenis.key
 )
 
 data class ConfirmedAiExpenseOutcome(
@@ -101,8 +105,19 @@ class AturDuitRepository(
         list.map { it.toDomain() }
     }
 
-    val dailyExpensesFlow: Flow<List<DailyExpenseRecord>> = dao.observeDailyExpenses().map { list ->
-        list.map { it.toDomain() }
+    val expenseTypesFlow: Flow<List<ExpenseTypeOption>> = dao.observeExpenseTypes().map { list ->
+        if (list.isEmpty()) {
+            DailyExpenseEngine.defaultExpenseTypes()
+        } else {
+            DailyExpenseEngine.ensureRequiredExpenseTypes(list.map { it.toDomain() })
+        }
+    }
+
+    val dailyExpensesFlow: Flow<List<DailyExpenseRecord>> = combine(
+        dao.observeDailyExpenses(),
+        expenseTypesFlow
+    ) { list, types ->
+        list.map { it.toDomain(types) }
     }
 
     val expenseCategoriesFlow: Flow<List<ExpenseCategory>> = dao.observeExpenseCategories().map { list ->
@@ -117,8 +132,11 @@ class AturDuitRepository(
         list.map { it.toDomain() }
     }
 
-    val recurringTemplatesFlow: Flow<List<RecurringTemplate>> = dao.observeRecurringTemplates().map { list ->
-        list.map { it.toDomain() }
+    val recurringTemplatesFlow: Flow<List<RecurringTemplate>> = combine(
+        dao.observeRecurringTemplates(),
+        expenseTypesFlow
+    ) { list, types ->
+        list.map { it.toDomain(types) }
     }
 
     val dailyCashClosesFlow: Flow<List<DailyCashCloseRecord>> = dao.observeDailyCashCloses().map { list ->
@@ -144,12 +162,16 @@ class AturDuitRepository(
                         reminders = emptyList(),
                         lastReminderCheckMillis = 0L,
                         dailyExpenses = emptyList(),
-                        expenseCategories = DailyExpenseEngine.defaultCategories()
+                        expenseCategories = DailyExpenseEngine.defaultCategories(),
+                        expenseTypes = DailyExpenseEngine.defaultExpenseTypes()
                     )
                 )
             } else {
                 dao.insertMissingExpenseCategories(
                     DailyExpenseEngine.defaultCategories().map { it.toEntity() }
+                )
+                dao.insertMissingExpenseTypes(
+                    DailyExpenseEngine.defaultExpenseTypes().map { it.toEntity() }
                 )
                 val current = loadCurrentSnapshot()
                 val reconciled = AllocationEngine.reconcileLegacyMultiEntryDatesIfNeeded(current)
@@ -176,7 +198,13 @@ class AturDuitRepository(
 
     suspend fun loadFinancialAdviceContext(): FinancialAdviceDataContext {
         val snapshot = loadCurrentSnapshot()
-        val dailyExpenses = dao.getDailyExpensesOnce().map { it.toDomain() }
+        val rawTypes = dao.getExpenseTypesOnce().map { it.toDomain() }
+        val expenseTypes = if (rawTypes.isEmpty()) {
+            DailyExpenseEngine.defaultExpenseTypes()
+        } else {
+            DailyExpenseEngine.ensureRequiredExpenseTypes(rawTypes)
+        }
+        val dailyExpenses = dao.getDailyExpensesOnce().map { it.toDomain(expenseTypes) }
         val rawCategories = dao.getExpenseCategoriesOnce().map { it.toDomain() }
         val categories = if (rawCategories.isEmpty()) {
             DailyExpenseEngine.defaultCategories()
@@ -498,6 +526,12 @@ class AturDuitRepository(
             dao.insertMissingExpenseCategories(
                 DailyExpenseEngine.defaultCategories().map { it.toEntity() }
             )
+            dao.insertMissingExpenseTypes(
+                DailyExpenseEngine.defaultExpenseTypes().map { it.toEntity() }
+            )
+            val currentTypes = dao.getExpenseTypesOnce().map { it.toDomain() }
+                .ifEmpty { DailyExpenseEngine.defaultExpenseTypes() }
+                .let { DailyExpenseEngine.ensureRequiredExpenseTypes(it) }
             val baseMillis = System.currentTimeMillis()
             var savedCount = 0
             var deductedTotal = 0L
@@ -525,10 +559,15 @@ class AturDuitRepository(
                     deductedTotal += item.nominal
                     savedCount++
                 } else {
-                    val safeJenis = if (item.jenis == DailyExpenseType.POS) {
-                        DailyExpenseType.PRIBADI
-                    } else {
-                        item.jenis
+                    val resolvedType = DailyExpenseEngine.resolveExpenseType(
+                        typeKey = item.jenisKey.ifBlank { item.jenis.key },
+                        expenseTypes = currentTypes
+                    ).let { opt ->
+                        if (opt.isSystemPos) {
+                            DailyExpenseEngine.resolveExpenseType(DailyExpenseEngine.TYPE_PRIBADI_KEY, currentTypes)
+                        } else {
+                            opt
+                        }
                     }
                     dao.upsertDailyExpense(
                         DailyExpenseRecord(
@@ -538,10 +577,11 @@ class AturDuitRepository(
                             nama = cleanName,
                             nominal = item.nominal,
                             kategoriId = item.kategoriId.ifBlank { DailyExpenseEngine.CAT_LAINNYA_ID },
-                            jenis = safeJenis,
+                            jenis = resolvedType.legacyType,
                             catatan = cleanNote,
                             sumberPosId = null,
-                            linkedPosExpenseId = null
+                            linkedPosExpenseId = null,
+                            jenisKey = resolvedType.key
                         ).toEntity()
                     )
                     savedCount++
@@ -654,6 +694,75 @@ class AturDuitRepository(
                 targetCategoryId = safeTarget
             )
             dao.deleteExpenseCategoryById(categoryId)
+        }
+    }
+
+    suspend fun saveExpenseType(option: ExpenseTypeOption) {
+        if (option.isSystemPos || option.key == DailyExpenseEngine.TYPE_POS_KEY) return
+        database.withTransaction {
+            dao.insertMissingExpenseTypes(
+                DailyExpenseEngine.defaultExpenseTypes().map { it.toEntity() }
+            )
+            val current = dao.getExpenseTypesOnce().map { it.toDomain() }
+            val existing = current.find { it.key == option.key }
+            val sanitized = when {
+                option.key == DailyExpenseEngine.TYPE_PRIBADI_KEY -> ExpenseTypeOption(
+                    key = DailyExpenseEngine.TYPE_PRIBADI_KEY,
+                    label = option.label.trim().take(30).ifEmpty { "Pribadi" },
+                    role = ExpenseTypeRole.PERSONAL,
+                    isDefault = true,
+                    isSystemPos = false,
+                    sortOrder = existing?.sortOrder ?: 0
+                )
+                option.key == DailyExpenseEngine.TYPE_JUALAN_KEY -> ExpenseTypeOption(
+                    key = DailyExpenseEngine.TYPE_JUALAN_KEY,
+                    label = option.label.trim().take(30).ifEmpty { "Jualan" },
+                    role = ExpenseTypeRole.BUSINESS,
+                    isDefault = true,
+                    isSystemPos = false,
+                    sortOrder = existing?.sortOrder ?: 1
+                )
+                else -> {
+                    val safeRole = if (option.role == ExpenseTypeRole.SYSTEM_POS) {
+                        ExpenseTypeRole.PERSONAL
+                    } else {
+                        option.role
+                    }
+                    val nextOrder = existing?.sortOrder ?: ((current.filter { !it.isSystemPos }.maxOfOrNull { it.sortOrder } ?: 1) + 1)
+                    ExpenseTypeOption(
+                        key = option.key,
+                        label = option.label.trim().take(30),
+                        role = safeRole,
+                        isDefault = false,
+                        isSystemPos = false,
+                        sortOrder = nextOrder
+                    )
+                }
+            }
+            dao.upsertExpenseType(sanitized.toEntity())
+        }
+    }
+
+    suspend fun deleteExpenseTypeAndReassign(
+        typeKey: String,
+        targetTypeKey: String = DailyExpenseEngine.TYPE_PRIBADI_KEY
+    ) {
+        if (typeKey == DailyExpenseEngine.TYPE_PRIBADI_KEY ||
+            typeKey == DailyExpenseEngine.TYPE_JUALAN_KEY ||
+            typeKey == DailyExpenseEngine.TYPE_POS_KEY
+        ) {
+            return
+        }
+        database.withTransaction {
+            dao.insertMissingExpenseTypes(
+                DailyExpenseEngine.defaultExpenseTypes().map { it.toEntity() }
+            )
+            val safeTarget = targetTypeKey
+                .takeIf { it != typeKey && it != DailyExpenseEngine.TYPE_POS_KEY }
+                ?: DailyExpenseEngine.TYPE_PRIBADI_KEY
+            dao.reassignDailyExpenseType(oldTypeKey = typeKey, targetTypeKey = safeTarget)
+            dao.reassignRecurringTemplateExpenseType(oldTypeKey = typeKey, targetTypeKey = safeTarget)
+            dao.deleteExpenseTypeByKey(typeKey)
         }
     }
 
@@ -1082,7 +1191,8 @@ class AturDuitRepository(
                     expenseCategories = DailyExpenseEngine.defaultCategories(),
                     dailyNotes = emptyList(),
                     recurringTemplates = emptyList(),
-                    dailyCashCloses = emptyList()
+                    dailyCashCloses = emptyList(),
+                    expenseTypes = DailyExpenseEngine.defaultExpenseTypes()
                 )
             )
         }
@@ -1103,7 +1213,8 @@ class AturDuitRepository(
                     expenseCategories = DailyExpenseEngine.defaultCategories(),
                     dailyNotes = emptyList(),
                     recurringTemplates = emptyList(),
-                    dailyCashCloses = emptyList()
+                    dailyCashCloses = emptyList(),
+                    expenseTypes = DailyExpenseEngine.defaultExpenseTypes()
                 )
             )
             return defaults
@@ -1121,6 +1232,7 @@ class AturDuitRepository(
 
     private suspend fun saveBackupInternal(backup: FullBackupData) {
         val ensuredCategories = DailyExpenseEngine.ensureRequiredCategories(backup.expenseCategories)
+        val ensuredTypes = DailyExpenseEngine.ensureRequiredExpenseTypes(backup.expenseTypes)
         dao.replaceAllData(
             settings = backup.snapshot.toSettingsEntity(backup.lastReminderCheckMillis),
             positions = backup.snapshot.positions.map { it.toEntity() },
@@ -1132,7 +1244,8 @@ class AturDuitRepository(
             dailyNotes = backup.dailyNotes.map { it.toEntity() },
             recurringTemplates = backup.recurringTemplates.map { it.toEntity() },
             dailyCashCloses = backup.dailyCashCloses.map { it.toEntity() },
-            balanceTransfers = backup.balanceTransfers.map { it.toEntity() }
+            balanceTransfers = backup.balanceTransfers.map { it.toEntity() },
+            expenseTypes = ensuredTypes.map { it.toEntity() }
         )
     }
 
@@ -1280,6 +1393,26 @@ class AturDuitRepository(
         )
     }
 
+    private fun ExpenseTypeOption.toEntity(): ExpenseTypeEntity =
+        ExpenseTypeEntity(
+            key = key,
+            label = label,
+            roleKey = role.key,
+            isDefault = isDefault,
+            isSystemPos = isSystemPos,
+            sortOrder = sortOrder
+        )
+
+    private fun ExpenseTypeEntity.toDomain(): ExpenseTypeOption =
+        ExpenseTypeOption(
+            key = key,
+            label = label,
+            role = ExpenseTypeRole.fromKey(roleKey),
+            isDefault = isDefault,
+            isSystemPos = isSystemPos,
+            sortOrder = sortOrder
+        )
+
     private fun DailyExpenseRecord.toEntity(): DailyExpenseEntity =
         DailyExpenseEntity(
             id = id,
@@ -1288,25 +1421,30 @@ class AturDuitRepository(
             nama = nama,
             nominal = nominal,
             kategoriId = kategoriId,
-            jenis = jenis.key,
+            jenis = effectiveTypeKey,
             catatan = catatan,
             sumberPosId = sumberPosId,
             linkedPosExpenseId = linkedPosExpenseId
         )
 
-    private fun DailyExpenseEntity.toDomain(): DailyExpenseRecord =
-        DailyExpenseRecord(
+    private fun DailyExpenseEntity.toDomain(
+        expenseTypes: List<ExpenseTypeOption> = DailyExpenseEngine.defaultExpenseTypes()
+    ): DailyExpenseRecord {
+        val resolved = DailyExpenseEngine.resolveExpenseType(jenis, expenseTypes)
+        return DailyExpenseRecord(
             id = id,
             tanggal = tanggal,
             waktuDicatat = waktuDicatat,
             nama = nama,
             nominal = nominal,
             kategoriId = kategoriId,
-            jenis = DailyExpenseType.fromKey(jenis),
+            jenis = resolved.legacyType,
             catatan = catatan,
             sumberPosId = sumberPosId,
-            linkedPosExpenseId = linkedPosExpenseId
+            linkedPosExpenseId = linkedPosExpenseId,
+            jenisKey = resolved.key
         )
+    }
 
     private fun DailyNote.toEntity(): DailyNoteEntity =
         DailyNoteEntity(
@@ -1340,7 +1478,7 @@ class AturDuitRepository(
             name = name,
             defaultAmount = defaultAmount,
             flowTypeKey = flowType.key,
-            expenseTypeKey = expenseType.key,
+            expenseTypeKey = effectiveExpenseTypeKey,
             kategoriId = kategoriId,
             frequencyKey = frequency.key,
             note = note,
@@ -1349,25 +1487,29 @@ class AturDuitRepository(
             updatedAtMillis = updatedAtMillis
         )
 
-    private fun RecurringTemplateEntity.toDomain(): RecurringTemplate {
-        val parsedExpenseType = DailyExpenseType.fromKey(expenseTypeKey)
-        val safeExpenseType = if (parsedExpenseType == DailyExpenseType.POS) {
-            DailyExpenseType.PRIBADI
-        } else {
-            parsedExpenseType
+    private fun RecurringTemplateEntity.toDomain(
+        expenseTypes: List<ExpenseTypeOption> = DailyExpenseEngine.defaultExpenseTypes()
+    ): RecurringTemplate {
+        val resolved = DailyExpenseEngine.resolveExpenseType(expenseTypeKey, expenseTypes).let { opt ->
+            if (opt.isSystemPos) {
+                DailyExpenseEngine.resolveExpenseType(DailyExpenseEngine.TYPE_PRIBADI_KEY, expenseTypes)
+            } else {
+                opt
+            }
         }
         return RecurringTemplate(
             id = id,
             name = name,
             defaultAmount = defaultAmount,
             flowType = RecurringFlowType.fromKey(flowTypeKey),
-            expenseType = safeExpenseType,
+            expenseType = resolved.legacyType,
             kategoriId = kategoriId,
             frequency = RecurringFrequency.fromKey(frequencyKey),
             note = note,
             lastUsedDateIso = lastUsedDateIso,
             createdAtMillis = createdAtMillis,
-            updatedAtMillis = updatedAtMillis
+            updatedAtMillis = updatedAtMillis,
+            expenseTypeKey = resolved.key
         )
     }
 

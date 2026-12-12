@@ -632,4 +632,39 @@ object ReminderEngine {
             createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()).coerceAtLeast(0L)
         )
     }
+
+    fun fromStorage(
+        id: String,
+        jenisKey: String,
+        judul: String,
+        catatan: String,
+        tanggalJatuhTempo: String,
+        jam: String,
+        prioritasKey: String,
+        statusKey: String,
+        pengulanganKey: String,
+        daftarPengingatJson: String,
+        namaOrang: String,
+        nominalTotal: Long,
+        riwayatPembayaranJson: String,
+        createdAtMillis: Long
+    ): ReminderItem {
+        val type = ReminderType.fromKey(jenisKey)
+        return ReminderItem(
+            id = id,
+            jenis = type,
+            judul = judul,
+            catatan = catatan,
+            tanggalJatuhTempo = tanggalJatuhTempo,
+            jam = jam,
+            prioritas = ReminderPriority.fromKey(prioritasKey),
+            status = ReminderStatus.fromKey(statusKey),
+            pengulangan = ReminderRecurrence.fromKey(pengulanganKey),
+            daftarPengingat = reminderOffsetsFromJson(daftarPengingatJson),
+            namaOrang = namaOrang,
+            nominalTotal = nominalTotal,
+            riwayatPembayaran = paymentsFromJson(riwayatPembayaranJson),
+            createdAtMillis = createdAtMillis
+        )
+    }
 }

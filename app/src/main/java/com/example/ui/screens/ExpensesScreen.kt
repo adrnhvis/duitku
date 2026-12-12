@@ -47,6 +47,8 @@ import com.example.domain.DailyExpenseEngine
 import com.example.domain.model.CategoryLimitAlertTone
 import com.example.domain.model.DailyExpenseRecord
 import com.example.domain.model.DailyExpenseType
+import com.example.domain.model.ExpenseTypeOption
+import com.example.domain.model.ExpenseTypeRole
 import com.example.domain.model.RecurringFlowType
 import com.example.domain.model.RecurringFrequency
 import com.example.domain.model.RecurringTemplate
@@ -78,7 +80,7 @@ import com.example.ui.viewmodel.AturDuitUiState
 fun ExpensesScreen(
     uiState: AturDuitUiState,
     onSelectMonth: (String) -> Unit,
-    onExpenseTypeFilterChange: (DailyExpenseType?) -> Unit,
+    onExpenseTypeFilterChange: (String?) -> Unit,
     onExpenseSourceFilterChange: (String?) -> Unit,
     onExpenseCategoryFilterChange: (String?) -> Unit,
     onSaveDailyExpense: (
@@ -90,9 +92,12 @@ fun ExpensesScreen(
         tanggal: String,
         catatan: String,
         fromTemplateId: String?,
-        sumberPosId: String?
+        sumberPosId: String?,
+        jenisKey: String
     ) -> String?,
     onDeleteDailyExpense: (String) -> Unit,
+    onSaveExpenseType: (editKey: String?, label: String, role: ExpenseTypeRole) -> String? = { _, _, _ -> null },
+    onDeleteExpenseType: (typeKey: String, reassignTargetKey: String) -> Unit = { _, _ -> },
     onOpenCategorySettings: () -> Unit = {},
     onSaveRecurringTemplate: (
         editId: String?,
@@ -102,8 +107,9 @@ fun ExpensesScreen(
         expenseType: DailyExpenseType,
         kategoriId: String,
         frequency: RecurringFrequency,
-        note: String
-    ) -> String? = { _, _, _, _, _, _, _, _ -> null },
+        note: String,
+        expenseTypeKey: String
+    ) -> String? = { _, _, _, _, _, _, _, _, _ -> null },
     onDeleteRecurringTemplate: (String) -> Unit = {},
     onRecordIncomeFromTemplate: (templateId: String, amount: Long, dateIso: String) -> String? = { _, _, _ -> null },
     onConsumeQuickExpenseTrigger: () -> Unit = {},
@@ -148,6 +154,7 @@ fun ExpensesScreen(
     val summary = remember(
         uiState.dailyExpenses,
         uiState.expenseCategories,
+        uiState.expenseTypes,
         uiState.snapshot.history,
         uiState.selectedExpenseMonthIso
     ) {
@@ -155,7 +162,8 @@ fun ExpensesScreen(
             records = uiState.dailyExpenses,
             categories = uiState.expenseCategories,
             history = uiState.snapshot.history,
-            monthIso = uiState.selectedExpenseMonthIso
+            monthIso = uiState.selectedExpenseMonthIso,
+            expenseTypes = uiState.expenseTypes
         )
     }
     val filteredRecords = remember(
@@ -168,9 +176,10 @@ fun ExpensesScreen(
         DailyExpenseEngine.filterExpenses(
             records = uiState.dailyExpenses,
             monthIso = uiState.selectedExpenseMonthIso,
-            jenisFilter = uiState.expenseTypeFilter,
+            jenisFilter = null,
             kategoriFilterId = uiState.expenseCategoryFilterId,
-            sumberFilterId = uiState.expenseSourceFilterId
+            sumberFilterId = uiState.expenseSourceFilterId,
+            jenisKeyFilter = uiState.expenseTypeFilter
         )
     }
     val dayGroups = remember(filteredRecords) {
@@ -194,15 +203,18 @@ fun ExpensesScreen(
             editingRecord = editingRecord,
             categories = uiState.expenseCategories,
             existingRecords = uiState.dailyExpenses,
+            expenseTypes = uiState.expenseTypes,
             bufferBalance = uiState.snapshot.bufferBalance,
             jajanBalance = uiState.snapshot.jajanBalance,
             prefillTemplate = activeTpl,
+            onSaveExpenseType = onSaveExpenseType,
+            onDeleteExpenseType = onDeleteExpenseType,
             onDismiss = {
                 showCreateSheet = false
                 editingRecord = null
                 prefillTemplate = null
             },
-            onSave = { editId, nama, nominal, jenis, kategoriId, tanggal, catatan, sumberPosId ->
+            onSave = { editId, nama, nominal, jenis, kategoriId, tanggal, catatan, sumberPosId, jenisKey ->
                 val err = onSaveDailyExpense(
                     editId,
                     nama,
@@ -212,7 +224,8 @@ fun ExpensesScreen(
                     tanggal,
                     catatan,
                     activeTpl?.id,
-                    sumberPosId
+                    sumberPosId,
+                    jenisKey
                 )
                 if (err == null) {
                     showCreateSheet = false
@@ -236,6 +249,7 @@ fun ExpensesScreen(
         RecurringTemplateEditorSheet(
             editingTemplate = editingTemplate,
             categories = uiState.expenseCategories,
+            expenseTypes = uiState.expenseTypes,
             onDismiss = {
                 showTemplateEditor = false
                 editingTemplate = null
@@ -267,7 +281,8 @@ fun ExpensesScreen(
                 ExpenseSingleRowFilters(
                     selectedMonthIso = uiState.selectedExpenseMonthIso,
                     availableMonths = availableMonths,
-                    selectedType = uiState.expenseTypeFilter,
+                    selectedTypeKey = uiState.expenseTypeFilter,
+                    expenseTypes = uiState.expenseTypes,
                     selectedSourceId = uiState.expenseSourceFilterId,
                     sourceOptions = sourceOptions,
                     selectedCategoryId = uiState.expenseCategoryFilterId,
@@ -319,6 +334,7 @@ fun ExpensesScreen(
                 ExpenseList(
                     dayGroups = dayGroups,
                     categories = uiState.expenseCategories,
+                    expenseTypes = uiState.expenseTypes,
                     onEditRecord = { record ->
                         if (record.jenis != DailyExpenseType.POS) {
                             editingRecord = record
@@ -467,13 +483,14 @@ private fun MonthSourceSummaryCard(
 private fun ExpenseSingleRowFilters(
     selectedMonthIso: String,
     availableMonths: List<String>,
-    selectedType: DailyExpenseType?,
+    selectedTypeKey: String?,
+    expenseTypes: List<ExpenseTypeOption>,
     selectedSourceId: String?,
     sourceOptions: List<com.example.domain.model.ExpenseSourceOption>,
     selectedCategoryId: String?,
     categories: List<com.example.domain.model.ExpenseCategory>,
     onSelectMonth: (String) -> Unit,
-    onSelectType: (DailyExpenseType?) -> Unit,
+    onSelectType: (String?) -> Unit,
     onSelectSource: (String?) -> Unit,
     onSelectCategory: (String?) -> Unit
 ) {
@@ -482,6 +499,12 @@ private fun ExpenseSingleRowFilters(
     var showSourceMenu by remember { mutableStateOf(false) }
     var showCategoryMenu by remember { mutableStateOf(false) }
 
+    val ensuredTypes = remember(expenseTypes) {
+        DailyExpenseEngine.ensureRequiredExpenseTypes(expenseTypes)
+    }
+    val selectedTypeLabel = selectedTypeKey?.let { key ->
+        ensuredTypes.find { it.key.equals(key, ignoreCase = true) }?.label
+    }
     val selectedSourceLabel = sourceOptions.find { it.sourceId == selectedSourceId }?.sourceName ?: "Semua"
     val selectedCategoryLabel = categories.find { it.id == selectedCategoryId }?.nama ?: "Semua"
 
@@ -534,11 +557,11 @@ private fun ExpenseSingleRowFilters(
         // Filter 2: Jenis
         Box {
             FilterChip(
-                selected = selectedType != null,
+                selected = selectedTypeLabel != null,
                 onClick = { showTypeMenu = true },
                 label = {
                     Text(
-                        text = if (selectedType == null) "Jenis: Semua" else "Jenis: ${selectedType.label}",
+                        text = if (selectedTypeLabel == null) "Jenis: Semua" else "Jenis: $selectedTypeLabel",
                         maxLines = 1
                     )
                 },
@@ -564,11 +587,11 @@ private fun ExpenseSingleRowFilters(
                         showTypeMenu = false
                     }
                 )
-                DailyExpenseType.entries.forEach { type ->
+                ensuredTypes.forEach { type ->
                     DropdownMenuItem(
                         text = { Text(type.label) },
                         onClick = {
-                            onSelectType(type)
+                            onSelectType(type.key)
                             showTypeMenu = false
                         }
                     )

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AssistChip
@@ -62,6 +63,8 @@ import com.example.domain.model.CategoryLimitAlertTone
 import com.example.domain.model.DailyExpenseRecord
 import com.example.domain.model.DailyExpenseType
 import com.example.domain.model.ExpenseCategory
+import com.example.domain.model.ExpenseTypeOption
+import com.example.domain.model.ExpenseTypeRole
 import com.example.domain.model.RecurringTemplate
 import com.example.ui.theme.LocalSemanticColors
 import kotlin.math.abs
@@ -71,7 +74,7 @@ import kotlin.math.roundToInt
  * Komponen Bottom Sheet untuk mencatat atau mengubah Catatan Pengeluaran Harian.
  * Mendukung keypad nominal besar dengan pemisah ribuan otomatis, saran otomatis nama
  * beserta jenis/kategori/nominal terakhirnya, chip "Cepat" untuk nama yang sering dipakai,
- * pilihan jenis besar ("Pribadi" / "Jualan"), chip kategori manual, dan pemilih tanggal.
+ * pilihan jenis pengeluaran dinamis ("Pribadi" / "Jualan" / kustom), chip kategori manual, dan pemilih tanggal.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -79,9 +82,12 @@ fun ExpenseSheet(
     editingRecord: DailyExpenseRecord?,
     categories: List<ExpenseCategory>,
     existingRecords: List<DailyExpenseRecord>,
+    expenseTypes: List<ExpenseTypeOption> = DailyExpenseEngine.defaultExpenseTypes(),
     bufferBalance: Long = 0L,
     jajanBalance: Long = 0L,
     prefillTemplate: RecurringTemplate? = null,
+    onSaveExpenseType: ((editKey: String?, label: String, role: ExpenseTypeRole) -> String?)? = null,
+    onDeleteExpenseType: ((typeKey: String, reassignTargetKey: String) -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (
         editId: String?,
@@ -91,13 +97,17 @@ fun ExpenseSheet(
         kategoriId: String,
         tanggal: String,
         catatan: String,
-        sumberPosId: String?
+        sumberPosId: String?,
+        jenisKey: String
     ) -> String?
 ) {
     val sem = LocalSemanticColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val manualCategories = remember(categories) {
         DailyExpenseEngine.manualCategories(categories)
+    }
+    val manualTypes = remember(expenseTypes) {
+        DailyExpenseEngine.manualExpenseTypes(expenseTypes)
     }
     val categoryById = remember(categories) { categories.associateBy { it.id } }
 
@@ -113,14 +123,22 @@ fun ExpenseSheet(
     var nama by remember(keyToken) {
         mutableStateOf(editingRecord?.nama ?: prefillTemplate?.name ?: "")
     }
-    var selectedJenis by remember(keyToken) {
-        val srcType = editingRecord?.jenis ?: prefillTemplate?.expenseType
-        mutableStateOf(
-            when (srcType) {
-                DailyExpenseType.JUALAN -> DailyExpenseType.JUALAN
-                else -> DailyExpenseType.PRIBADI
-            }
+    var selectedTypeKey by remember(keyToken) {
+        val rawKey = editingRecord?.effectiveTypeKey ?: prefillTemplate?.effectiveExpenseTypeKey
+        val resolved = DailyExpenseEngine.resolveExpenseType(
+            typeKey = if (rawKey == DailyExpenseEngine.TYPE_POS_KEY) DailyExpenseEngine.TYPE_PRIBADI_KEY else rawKey,
+            expenseTypes = manualTypes
         )
+        mutableStateOf(if (resolved.isSystemPos) DailyExpenseEngine.TYPE_PRIBADI_KEY else resolved.key)
+    }
+    val activeTypeOption = remember(selectedTypeKey, manualTypes) {
+        val candidate = manualTypes.find { it.key == selectedTypeKey }
+            ?: manualTypes.firstOrNull()
+            ?: DailyExpenseEngine.defaultExpenseTypes().first()
+        if (candidate.key != selectedTypeKey) {
+            selectedTypeKey = candidate.key
+        }
+        candidate
     }
     var selectedKategoriId by remember(keyToken, manualCategories) {
         val candidate = editingRecord?.kategoriId ?: prefillTemplate?.kategoriId
@@ -144,6 +162,7 @@ fun ExpenseSheet(
     }
     var errorMsg by remember(keyToken) { mutableStateOf<String?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
+    var showManageTypesDialog by remember { mutableStateOf(false) }
 
     val frequentNames = remember(existingRecords) {
         DailyExpenseEngine.buildFrequentQuickNames(existingRecords)
@@ -154,6 +173,21 @@ fun ExpenseSheet(
         } else {
             emptyList()
         }
+    }
+
+    if (showManageTypesDialog && onSaveExpenseType != null && onDeleteExpenseType != null) {
+        ExpenseTypeManagerDialog(
+            expenseTypes = expenseTypes,
+            dailyExpenses = existingRecords,
+            onDismiss = { showManageTypesDialog = false },
+            onSaveExpenseType = onSaveExpenseType,
+            onDeleteExpenseType = { deletedKey, reassignKey ->
+                onDeleteExpenseType(deletedKey, reassignKey)
+                if (selectedTypeKey == deletedKey) {
+                    selectedTypeKey = reassignKey
+                }
+            }
+        )
     }
 
     if (showDatePicker) {
@@ -242,17 +276,21 @@ fun ExpenseSheet(
                     Column(modifier = Modifier.fillMaxWidth()) {
                         typingSuggestions.forEachIndexed { idx, suggestion ->
                             val catName = categoryById[suggestion.kategoriId]?.nama ?: "Lainnya"
+                            val suggestionType = DailyExpenseEngine.resolveExpenseType(
+                                typeKey = if (suggestion.effectiveTypeKey == DailyExpenseEngine.TYPE_POS_KEY) {
+                                    DailyExpenseEngine.TYPE_PRIBADI_KEY
+                                } else {
+                                    suggestion.effectiveTypeKey
+                                },
+                                expenseTypes = manualTypes
+                            )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
                                     .clickable {
                                         nama = suggestion.nama
-                                        selectedJenis = if (suggestion.jenis == DailyExpenseType.JUALAN) {
-                                            DailyExpenseType.JUALAN
-                                        } else {
-                                            DailyExpenseType.PRIBADI
-                                        }
+                                        selectedTypeKey = suggestionType.key
                                         if (manualCategories.any { it.id == suggestion.kategoriId }) {
                                             selectedKategoriId = suggestion.kategoriId
                                         }
@@ -282,7 +320,7 @@ fun ExpenseSheet(
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            text = "${suggestion.jenis.label} • $catName",
+                                            text = "${suggestionType.label} • $catName",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = sem.mutedText
                                         )
@@ -328,14 +366,18 @@ fun ExpenseSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         frequentNames.forEach { quick ->
+                            val quickType = DailyExpenseEngine.resolveExpenseType(
+                                typeKey = if (quick.effectiveTypeKey == DailyExpenseEngine.TYPE_POS_KEY) {
+                                    DailyExpenseEngine.TYPE_PRIBADI_KEY
+                                } else {
+                                    quick.effectiveTypeKey
+                                },
+                                expenseTypes = manualTypes
+                            )
                             AssistChip(
                                 onClick = {
                                     nama = quick.nama
-                                    selectedJenis = if (quick.jenis == DailyExpenseType.JUALAN) {
-                                        DailyExpenseType.JUALAN
-                                    } else {
-                                        DailyExpenseType.PRIBADI
-                                    }
+                                    selectedTypeKey = quickType.key
                                     if (manualCategories.any { it.id == quick.kategoriId }) {
                                         selectedKategoriId = quick.kategoriId
                                     }
@@ -355,66 +397,69 @@ fun ExpenseSheet(
                 }
             }
 
-            // Pilihan Jenis: dua tombol besar "Pribadi" / "Jualan"
+            // Pilihan Jenis Pengeluaran (mendukung edit label bawaan & tambah jenis kustom)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Jenis Pengeluaran",
-                    style = MaterialTheme.typography.labelLarge
-                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    listOf(DailyExpenseType.PRIBADI, DailyExpenseType.JUALAN).forEach { type ->
-                        val isSelected = selectedJenis == type
-                        Surface(
-                            onClick = { selectedJenis = type },
-                            shape = MaterialTheme.shapes.small,
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            },
-                            border = BorderStroke(
-                                width = if (isSelected) 2.dp else 1.dp,
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    sem.cardBorder
-                                }
-                            ),
+                    Text(
+                        text = "Jenis Pengeluaran",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    if (onSaveExpenseType != null && onDeleteExpenseType != null) {
+                        TextButton(
+                            onClick = { showManageTypesDialog = true },
                             modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 52.dp)
-                                .testTag("expense_type_${type.key}")
+                                .heightIn(min = 48.dp)
+                                .testTag("expense_sheet_manage_types_button"),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
                         ) {
-                            Row(
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Edit / Tambah", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+                if (manualTypes.size <= 2) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        manualTypes.forEach { type ->
+                            val isSelected = activeTypeOption.key == type.key
+                            ExpenseTypeSelectCard(
+                                type = type,
+                                isSelected = isSelected,
+                                onClick = { selectedTypeKey = type.key },
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                }
-                                Text(
-                                    text = type.label,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    }
-                                )
-                            }
+                                    .weight(1f)
+                                    .heightIn(min = 52.dp)
+                                    .testTag("expense_type_${type.key}")
+                            )
+                        }
+                    }
+                } else {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        manualTypes.forEach { type ->
+                            val isSelected = activeTypeOption.key == type.key
+                            ExpenseTypeSelectCard(
+                                type = type,
+                                isSelected = isSelected,
+                                onClick = { selectedTypeKey = type.key },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("expense_type_${type.key}")
+                            )
                         }
                     }
                 }
@@ -753,11 +798,12 @@ fun ExpenseSheet(
                         editingRecord?.id,
                         nama,
                         amount,
-                        selectedJenis,
+                        activeTypeOption.legacyType,
                         selectedKategoriId,
                         selectedDateIso,
                         catatan,
-                        selectedSourceId
+                        selectedSourceId,
+                        activeTypeOption.key
                     )
                     if (err != null) {
                         errorMsg = err
@@ -771,6 +817,60 @@ fun ExpenseSheet(
             ) {
                 Text("Simpan", style = MaterialTheme.typography.titleMedium)
             }
+        }
+    }
+}
+
+@Composable
+private fun ExpenseTypeSelectCard(
+    type: ExpenseTypeOption,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val sem = LocalSemanticColors.current
+    Surface(
+        onClick = onClick,
+        shape = MaterialTheme.shapes.small,
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = BorderStroke(
+            width = if (isSelected) 2.dp else 1.dp,
+            color = if (isSelected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                sem.cardBorder
+            }
+        ),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isSelected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+            Text(
+                text = type.label,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
+            )
         }
     }
 }

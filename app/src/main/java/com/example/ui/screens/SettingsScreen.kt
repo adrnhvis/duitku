@@ -89,12 +89,14 @@ import com.example.ai.AiApiFormat
 import com.example.domain.AllocationEngine
 import com.example.domain.AppUpdateEngine
 import com.example.domain.model.CategoryLimitPeriod
+import com.example.domain.model.ExpenseTypeRole
 import com.example.notification.NotificationPermissionStatus
 import com.example.security.AutoLockTimeout
 import com.example.ui.components.AiConfigSettingsSection
 import com.example.ui.components.AlertBanner
 import com.example.ui.components.BannerTone
 import com.example.ui.components.CategoryManager
+import com.example.ui.components.ExpenseTypeManagerSection
 import com.example.ui.components.MoneyInput
 import com.example.ui.components.SectionCard
 import com.example.ui.components.StatusPillBadge
@@ -138,7 +140,10 @@ fun SettingsScreen(
     onRenameExpenseCategory: (String, String) -> String?,
     onUpdateExpenseCategoryLimit: (String, Long?, CategoryLimitPeriod) -> String?,
     onDeleteExpenseCategory: (String, String) -> Unit,
+    onSaveExpenseType: (editKey: String?, label: String, role: ExpenseTypeRole) -> String? = { _, _, _ -> null },
+    onDeleteExpenseType: (typeKey: String, reassignTargetKey: String) -> Unit = { _, _ -> },
     onRequestNotificationPermission: () -> Unit,
+    onOpenExactAlarmSettings: () -> Unit = {},
     onEnableAppLock: (pin: String, confirmPin: String) -> String?,
     onDisableAppLock: (pin: String) -> String?,
     onChangeAppPin: (oldPin: String, newPin: String, confirmNewPin: String) -> String?,
@@ -510,8 +515,16 @@ fun SettingsScreen(
             }
         }
 
-        // 2. KATEGORI PENGELUARAN
+        // 2. JENIS & KATEGORI PENGELUARAN
         if (section == SettingsSection.Categories) {
+            item(key = "settings_expense_types") {
+                ExpenseTypeManagerSection(
+                    expenseTypes = uiState.expenseTypes,
+                    dailyExpenses = uiState.dailyExpenses,
+                    onSaveExpenseType = onSaveExpenseType,
+                    onDeleteExpenseType = onDeleteExpenseType
+                )
+            }
             item(key = "settings_categories") {
                 CategoryManager(
                     categories = uiState.expenseCategories,
@@ -587,10 +600,65 @@ fun SettingsScreen(
                             )
                         }
                     }
+
+                    if (uiState.isExactAlarmSettingSupported) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        HorizontalDivider(color = sem.cardBorder.copy(alpha = 0.7f))
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Alarm Tepat Waktu (Latar Belakang)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (uiState.exactAlarmGranted) {
+                                        "Aktif — pengingat terkirim tepat menit meski app ditutup"
+                                    } else {
+                                        "Disarankan agar pengingat tidak tertunda saat layar mati"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = sem.mutedText
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            StatusPillBadge(
+                                text = if (uiState.exactAlarmGranted) "Aktif" else "Belum Aktif",
+                                isSuccess = uiState.exactAlarmGranted,
+                                modifier = Modifier.testTag("exact_alarm_status_badge")
+                            )
+                        }
+
+                        if (!uiState.exactAlarmGranted) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                OutlinedButton(
+                                    onClick = onOpenExactAlarmSettings,
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("open_exact_alarm_settings_button")
+                                ) {
+                                    Text("Izinkan Alarm Tepat Waktu")
+                                }
+                            }
+                        }
+                    }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 SettingsFootnote(
-                    text = "Pengingat terlewat tetap muncul otomatis saat aplikasi dibuka.",
+                    text = "Pengingat berjalan otomatis di latar belakang dan dipulihkan kembali setelah perangkat dinyalakan ulang.",
                     modifier = Modifier.testTag("notification_settings_footnote")
                 )
             }

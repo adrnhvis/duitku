@@ -64,6 +64,7 @@ fun GlobalSearchScreen(
         uiState.snapshot,
         uiState.dailyExpenses,
         uiState.expenseCategories,
+        uiState.expenseTypes,
         uiState.dailyNotes,
         uiState.reminders,
         uiState.dailyCashCloses
@@ -76,7 +77,8 @@ fun GlobalSearchScreen(
             categories = uiState.expenseCategories,
             dailyNotes = uiState.dailyNotes,
             reminders = uiState.reminders,
-            cashCloses = uiState.dailyCashCloses
+            cashCloses = uiState.dailyCashCloses,
+            expenseTypes = uiState.expenseTypes
         )
     }
 

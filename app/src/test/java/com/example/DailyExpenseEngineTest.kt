@@ -9,6 +9,8 @@ import com.example.domain.model.DailyExpenseType
 import com.example.domain.model.DailyHistoryEntry
 import com.example.domain.model.ExpenseCategory
 import com.example.domain.model.ExpenseEntry
+import com.example.domain.model.ExpenseTypeOption
+import com.example.domain.model.ExpenseTypeRole
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -435,5 +437,96 @@ class DailyExpenseEngineTest {
         assertTrue(DailyExpenseEngine.validateCategoryName("  ", defaults) != null)
         assertTrue(DailyExpenseEngine.validateCategoryName("makan", defaults) != null)
         assertNull(DailyExpenseEngine.validateCategoryName("Parkir", defaults))
+    }
+
+    @Test
+    fun `dynamic expense types enforce default protection allow renaming Pribadi Jualan and validate labels`() {
+        val defaults = DailyExpenseEngine.defaultExpenseTypes()
+        val manual = DailyExpenseEngine.manualExpenseTypes(defaults)
+        assertEquals(listOf(DailyExpenseEngine.TYPE_PRIBADI_KEY, DailyExpenseEngine.TYPE_JUALAN_KEY), manual.map { it.key })
+
+        val pribadi = defaults.first { it.key == DailyExpenseEngine.TYPE_PRIBADI_KEY }
+        val jualan = defaults.first { it.key == DailyExpenseEngine.TYPE_JUALAN_KEY }
+        val pos = defaults.first { it.key == DailyExpenseEngine.TYPE_POS_KEY }
+        val custom = ExpenseTypeOption(
+            key = "type_stok",
+            label = "Modal Stok",
+            role = ExpenseTypeRole.BUSINESS,
+            isDefault = false,
+            isSystemPos = false,
+            sortOrder = 2
+        )
+
+        assertTrue(DailyExpenseEngine.canEditExpenseType(pribadi))
+        assertTrue(DailyExpenseEngine.canEditExpenseType(jualan))
+        assertFalse(DailyExpenseEngine.canEditExpenseType(pos))
+        assertFalse(DailyExpenseEngine.canChangeExpenseTypeRole(pribadi))
+        assertFalse(DailyExpenseEngine.canChangeExpenseTypeRole(jualan))
+        assertTrue(DailyExpenseEngine.canChangeExpenseTypeRole(custom))
+        assertFalse(DailyExpenseEngine.canDeleteExpenseType(pribadi))
+        assertFalse(DailyExpenseEngine.canDeleteExpenseType(jualan))
+        assertFalse(DailyExpenseEngine.canDeleteExpenseType(pos))
+        assertTrue(DailyExpenseEngine.canDeleteExpenseType(custom))
+
+        // Validasi label: kosong, duplikat (case-insensitive), atau terlalu panjang ditolak
+        val allTypes = defaults + custom
+        assertNotNull(DailyExpenseEngine.validateExpenseTypeLabel("  ", allTypes))
+        assertNotNull(DailyExpenseEngine.validateExpenseTypeLabel("pribadi", allTypes))
+        assertNotNull(DailyExpenseEngine.validateExpenseTypeLabel("A".repeat(31), allTypes))
+        assertNull(DailyExpenseEngine.validateExpenseTypeLabel("Keluarga", allTypes, editingKey = DailyExpenseEngine.TYPE_PRIBADI_KEY))
+        assertNull(DailyExpenseEngine.validateExpenseTypeLabel("Modal Stok", allTypes, editingKey = "type_stok"))
+
+        // ensureRequiredExpenseTypes memulihkan key sistem jika hilang dan menjaga label kustom pada Pribadi/Jualan
+        val repaired = DailyExpenseEngine.ensureRequiredExpenseTypes(
+            listOf(
+                pribadi.copy(label = "Keluarga"),
+                custom
+            )
+        )
+        assertEquals("Keluarga", repaired.first { it.key == DailyExpenseEngine.TYPE_PRIBADI_KEY }.label)
+        assertEquals("Jualan", repaired.first { it.key == DailyExpenseEngine.TYPE_JUALAN_KEY }.label)
+        assertEquals("Dari Pos", repaired.first { it.key == DailyExpenseEngine.TYPE_POS_KEY }.label)
+        assertEquals("Modal Stok", repaired.first { it.key == "type_stok" }.label)
+    }
+
+    @Test
+    fun `filterExpenses and buildMonthSummary support custom jenisKey and renamed default labels`() {
+        val types = listOf(
+            ExpenseTypeOption(DailyExpenseEngine.TYPE_PRIBADI_KEY, "Keluarga", ExpenseTypeRole.PERSONAL, isDefault = true, sortOrder = 0),
+            ExpenseTypeOption(DailyExpenseEngine.TYPE_JUALAN_KEY, "Usaha", ExpenseTypeRole.BUSINESS, isDefault = true, sortOrder = 1),
+            ExpenseTypeOption("type_stok", "Kulakan", ExpenseTypeRole.BUSINESS, isDefault = false, sortOrder = 2),
+            ExpenseTypeOption(DailyExpenseEngine.TYPE_POS_KEY, "Dari Pos", ExpenseTypeRole.SYSTEM_POS, isDefault = true, isSystemPos = true, sortOrder = 99)
+        )
+        val records = listOf(
+            DailyExpenseRecord("1", "2026-12-01", 100L, "Beras", 20_000L, DailyExpenseEngine.CAT_MAKAN_ID, DailyExpenseType.PRIBADI, jenisKey = DailyExpenseEngine.TYPE_PRIBADI_KEY),
+            DailyExpenseRecord("2", "2026-12-02", 200L, "Minyak 5L", 90_000L, DailyExpenseEngine.CAT_LAINNYA_ID, DailyExpenseType.JUALAN, jenisKey = "type_stok"),
+            DailyExpenseRecord("3", "2026-12-02", 300L, "Kresek", 10_000L, DailyExpenseEngine.CAT_LAINNYA_ID, DailyExpenseType.JUALAN, jenisKey = DailyExpenseEngine.TYPE_JUALAN_KEY)
+        )
+
+        val stokFiltered = DailyExpenseEngine.filterExpenses(
+            records = records,
+            monthIso = "2026-12",
+            jenisKeyFilter = "type_stok"
+        )
+        assertEquals(listOf("2"), stokFiltered.map { it.id })
+
+        val summary = DailyExpenseEngine.buildMonthSummary(
+            records = records,
+            categories = DailyExpenseEngine.defaultCategories(),
+            history = emptyList(),
+            monthIso = "2026-12",
+            expenseTypes = types
+        )
+        assertEquals(120_000L, summary.totalAmount)
+        assertEquals(20_000L, summary.pribadiTotal)
+        assertEquals(100_000L, summary.jualanTotal)
+
+        val byKey = summary.typeBreakdown.associateBy { it.typeKey }
+        assertEquals("Keluarga", byKey.getValue(DailyExpenseEngine.TYPE_PRIBADI_KEY).label)
+        assertEquals(20_000L, byKey.getValue(DailyExpenseEngine.TYPE_PRIBADI_KEY).totalAmount)
+        assertEquals("Usaha", byKey.getValue(DailyExpenseEngine.TYPE_JUALAN_KEY).label)
+        assertEquals(10_000L, byKey.getValue(DailyExpenseEngine.TYPE_JUALAN_KEY).totalAmount)
+        assertEquals("Kulakan", byKey.getValue("type_stok").label)
+        assertEquals(90_000L, byKey.getValue("type_stok").totalAmount)
     }
 }
