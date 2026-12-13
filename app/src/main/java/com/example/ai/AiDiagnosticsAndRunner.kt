@@ -66,8 +66,11 @@ object AiErrorFormatter {
                 "Permintaan AI melebihi batas waktu. Periksa koneksi internet atau Base URL lalu coba lagi."
 
             error is UnknownHostException ||
-                (error is IOException && ("resolve host" in lower || "network" in lower || "failed to connect" in lower || "unable to resolve" in lower)) ->
-                "Tidak dapat terhubung ke server AI (${activeConfig?.normalizedBaseUrl.orEmpty().ifBlank { "Base URL" }}). Periksa koneksi internet atau alamat Base URL."
+                "cleartext" in lower ||
+                "ssl" in lower ||
+                "cert" in lower ||
+                (error is IOException && ("resolve host" in lower || "network" in lower || "failed to connect" in lower || "unable to resolve" in lower || "connection refused" in lower || "connectexception" in lower)) ->
+                "Tidak dapat terhubung ke server AI (${activeConfig?.normalizedBaseUrl.orEmpty().ifBlank { "Base URL" }}). Periksa koneksi internet, port server lokal, atau alamat Base URL."
 
             httpCode == 401 ||
                 "api_key_invalid" in lower ||
@@ -83,12 +86,15 @@ object AiErrorFormatter {
                 "permission_denied" in lower ||
                 "permission_denied" in apiStatus ||
                 Regex("""\b403\b""").containsMatchIn(lower) ->
-                "Akses API Key ditolak (403). Pastikan key masih aktif, punya izin model, atau kuota akun tersedia."
+                "Akses API ditolak (403). Pastikan key aktif, punya izin model, atau proxy tidak memblokir permintaan."
+
+            httpCode == 405 ->
+                "Endpoint menolak metode permintaan (405). Periksa Base URL dan pilihan Format API di Konfigurasi AI."
 
             httpCode == 404 ||
                 "not_found" in apiStatus ||
                 ("model" in lower && ("not found" in lower || "does not exist" in lower)) ->
-                "Model AI (${activeConfig?.resolvedModelId().orEmpty().ifBlank { "yang dipilih" }}) atau alamat endpoint tidak ditemukan (404). Cek Base URL atau klik Import Model di Konfigurasi AI."
+                "Model AI (${activeConfig?.resolvedModelId().orEmpty().ifBlank { "yang dipilih" }}) atau alamat endpoint tidak ditemukan (404). Cek Base URL, Format API, atau ketik ID model manual."
 
             httpCode == 429 ||
                 "resource_exhausted" in lower ||

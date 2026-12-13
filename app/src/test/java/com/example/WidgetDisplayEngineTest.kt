@@ -60,21 +60,22 @@ class WidgetDisplayEngineTest {
     }
 
     @Test
-    fun `selectUpcomingReminders filters done items, sorts by date time priority, and formats overdue badges`() {
+    fun `selectUpcomingReminders includes only active debts and receivables, excludes tasks and deadlines, and formats overdue badges`() {
         val reminders = listOf(
             ReminderItem(
-                id = "done-1",
-                jenis = ReminderType.TUGAS,
-                judul = "Sudah selesai",
+                id = "done-debt",
+                jenis = ReminderType.HUTANG_SAYA,
+                judul = "Hutang Sudah Lunas",
                 tanggalJatuhTempo = "2026-12-10",
                 jam = "08:00",
-                status = ReminderStatus.SELESAI
+                status = ReminderStatus.SELESAI,
+                nominalTotal = 50_000L
             ),
             ReminderItem(
-                id = "future-1",
+                id = "future-deadline",
                 jenis = ReminderType.DEADLINE,
                 judul = "Bayar Pajak",
-                tanggalJatuhTempo = "2026-12-15",
+                tanggalJatuhTempo = "2026-12-10",
                 jam = "10:00",
                 status = ReminderStatus.BELUM
             ),
@@ -90,12 +91,21 @@ class WidgetDisplayEngineTest {
                 riwayatPembayaran = listOf(PaymentRecord("pay-1", "2026-12-09", 50_000L))
             ),
             ReminderItem(
-                id = "today-late",
+                id = "today-task",
                 jenis = ReminderType.TUGAS,
                 judul = "Bayar Listrik",
                 tanggalJatuhTempo = "2026-12-11",
                 jam = "08:30",
                 status = ReminderStatus.BELUM
+            ),
+            ReminderItem(
+                id = "today-late-debt",
+                jenis = ReminderType.HUTANG_SAYA,
+                judul = "Cicilan Motor",
+                tanggalJatuhTempo = "2026-12-11",
+                jam = "08:30",
+                status = ReminderStatus.BELUM,
+                nominalTotal = 450_000L
             ),
             ReminderItem(
                 id = "tomorrow-1",
@@ -116,14 +126,18 @@ class WidgetDisplayEngineTest {
         )
 
         assertEquals(3, selected.size)
+        assertTrue(selected.all { it.isDebtOrReceivable })
+        assertFalse(selected.any { it.id == "future-deadline" || it.id == "today-task" || it.id == "done-debt" })
+
         assertEquals("Hutang Budi", selected[0].title)
         assertTrue(selected[0].isOverdue)
         assertEquals("Terlewat", selected[0].dueBadgeText)
         assertEquals(150_000L, selected[0].amount)
 
-        assertEquals("Bayar Listrik", selected[1].title)
+        assertEquals("Cicilan Motor", selected[1].title)
         assertTrue(selected[1].isOverdue)
         assertEquals("Lewat 08:30", selected[1].dueBadgeText)
+        assertEquals(450_000L, selected[1].amount)
 
         assertEquals("Piutang Ani", selected[2].title)
         assertFalse(selected[2].isOverdue)

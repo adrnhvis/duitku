@@ -5,14 +5,15 @@
     android:layout_height="match_parent"
     android:background="@drawable/bg_widget_card"
     android:clipToOutline="true"
-    android:orientation="vertical"
-    android:padding="12dp">
+    android:orientation="vertical">
 
     <LinearLayout
         android:id="@+id/widget_root_container"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:orientation="vertical">
+        android:background="@drawable/bg_widget_card"
+        android:orientation="vertical"
+        android:padding="10dp">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -49,6 +50,17 @@
             </LinearLayout>
 
             <ImageButton
+                android:id="@+id/widget_privacy_btn"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_widget_pill"
+                android:contentDescription="@string/widget_privacy_cd"
+                android:padding="12dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_widget_eye_open" />
+
+            <ImageButton
                 android:id="@+id/widget_refresh_btn"
                 android:layout_width="48dp"
                 android:layout_height="48dp"
@@ -62,11 +74,12 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="6dp"
             android:baselineAligned="false"
             android:orientation="horizontal">
 
             <LinearLayout
+                android:id="@+id/widget_buffer_card"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="4dp"
@@ -74,16 +87,17 @@
                 android:background="@drawable/bg_widget_pill"
                 android:orientation="vertical"
                 android:paddingHorizontal="10dp"
-                android:paddingVertical="8dp">
+                android:paddingVertical="6dp">
 
                 <TextView
+                    android:id="@+id/widget_buffer_label"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:text="@string/widget_label_buffer"
                     android:textColor="@color/widget_text_secondary"
-                    android:textSize="10sp" />
+                    android:textSize="11sp" />
 
                 <TextView
                     android:id="@+id/widget_buffer_balance"
@@ -99,6 +113,7 @@
             </LinearLayout>
 
             <LinearLayout
+                android:id="@+id/widget_jajan_card"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="4dp"
@@ -106,16 +121,17 @@
                 android:background="@drawable/bg_widget_pill"
                 android:orientation="vertical"
                 android:paddingHorizontal="10dp"
-                android:paddingVertical="8dp">
+                android:paddingVertical="6dp">
 
                 <TextView
+                    android:id="@+id/widget_jajan_label"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:text="@string/widget_label_jajan"
                     android:textColor="@color/widget_text_secondary"
-                    android:textSize="10sp" />
+                    android:textSize="11sp" />
 
                 <TextView
                     android:id="@+id/widget_jajan_balance"
@@ -135,7 +151,7 @@
             android:id="@+id/widget_today_progress_text"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="4dp"
             android:ellipsize="end"
             android:maxLines="1"
             android:text="@string/widget_loading_progress"
@@ -143,18 +159,21 @@
             android:textSize="11sp" />
 
         <LinearLayout
+            style="?android:attr/buttonBarStyle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="6dp"
             android:orientation="horizontal">
 
             <Button
                 android:id="@+id/widget_btn_quick_income"
+                style="?android:attr/buttonBarButtonStyle"
                 android:layout_width="0dp"
                 android:layout_height="48dp"
                 android:layout_marginEnd="4dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_widget_btn_primary"
+                android:gravity="center"
                 android:minHeight="48dp"
                 android:text="@string/widget_action_quick_income"
                 android:textAllCaps="false"
@@ -164,11 +183,13 @@
 
             <Button
                 android:id="@+id/widget_btn_quick_expense"
+                style="?android:attr/buttonBarButtonStyle"
                 android:layout_width="0dp"
                 android:layout_height="48dp"
                 android:layout_marginStart="4dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_widget_btn_secondary"
+                android:gravity="center"
                 android:minHeight="48dp"
                 android:text="@string/widget_action_quick_expense"
                 android:textAllCaps="false"

@@ -68,19 +68,19 @@ enum class WidgetVariant(
     REMINDERS(
         id = "reminders",
         title = "Widget Tagihan & Hutang",
-        sizeBadge = "4×2",
-        description = "Menampilkan hingga 3 pengingat tagihan, tugas, atau hutang-piutang terdekat yang belum selesai."
+        sizeBadge = "4×3",
+        description = "Menampilkan hingga 3 tagihan Hutang Saya atau Piutang terdekat yang belum lunas."
     ),
     TASKS(
         id = "tasks",
         title = "Widget Tugas & Deadline",
-        sizeBadge = "4×2",
+        sizeBadge = "4×3",
         description = "Memantau hingga 3 tugas atau deadline terdekat dengan tombol centang selesai langsung dari layar utama."
     ),
     NOTES(
         id = "notes",
         title = "Widget Catatan & Notepad",
-        sizeBadge = "4×2",
+        sizeBadge = "4×3",
         description = "Menampilkan catatan disematkan dan terbaru lengkap dengan tombol + Catatan untuk mencatat cepat."
     )
 }
@@ -169,7 +169,7 @@ object WidgetDisplayEngine {
 
         return reminders
             .asSequence()
-            .filter { it.status == ReminderStatus.BELUM }
+            .filter { it.status == ReminderStatus.BELUM && it.jenis.isDebtOrReceivable }
             .sortedWith(
                 compareBy<ReminderItem> { it.tanggalJatuhTempo }
                     .thenBy { it.jam }

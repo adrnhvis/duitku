@@ -217,7 +217,8 @@ class AiConfigAndDiagnosticsTest {
         )
         val modelInfo = AiErrorFormatter.format(notFoundErr, customConfig, null)
         assertTrue(modelInfo.userMessage.contains("openai/gpt-unknown"))
-        assertTrue(modelInfo.userMessage.contains("Import Model"))
+        assertTrue(modelInfo.userMessage.contains("404"))
+        assertTrue(modelInfo.userMessage.contains("Base URL"))
         assertTrue(modelInfo.technicalDetail.contains("HTTP 404"))
     }
 
@@ -336,5 +337,88 @@ class AiConfigAndDiagnosticsTest {
         val (status, msg) = GeminiRestClient.parseErrorPayload(errBody)
         assertEquals("INVALID_ARGUMENT", status)
         assertEquals("Bad model", msg)
+    }
+
+    @Test
+    fun aiConfig_supportsGoogleOpenAiProxyUrlsAndLocalHttpWithoutApiKey() {
+        assertEquals(
+            AiApiFormat.OPENAI_COMPATIBLE,
+            AiConfig.resolveApiFormat(
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                AiApiFormat.AUTO
+            )
+        )
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta",
+            AiConfig.normalizeBaseUrl(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=AIza123#frag"
+            )
+        )
+        assertEquals(
+            "https://proxy.example.com/v1",
+            AiConfig.normalizeBaseUrl("https://proxy.example.com/v1/responses/")
+        )
+
+        val localConfig = AiConfig(
+            baseUrl = "http://127.0.0.1:11434/v1",
+            apiFormat = AiApiFormat.AUTO,
+            selectedModelId = "llama3.2",
+            hasCustomApiKey = false
+        )
+        assertTrue(localConfig.isLocalHttpEndpoint)
+        assertTrue(localConfig.isConfigured)
+        assertTrue(localConfig.summaryBadgeLabel().contains("llama3.2"))
+
+        assertTrue(GeminiRestClient.buildAuthHeaders(AiApiFormat.OPENAI_COMPATIBLE, "").isEmpty())
+        assertTrue(GeminiRestClient.buildAuthHeaders(AiApiFormat.GEMINI, "").isEmpty())
+        assertEquals(
+            mapOf("anthropic-version" to "2023-06-01"),
+            GeminiRestClient.buildAuthHeaders(AiApiFormat.ANTHROPIC_CLAUDE, "")
+        )
+    }
+
+    @Test
+    fun geminiRestClient_parsesNestedProxyModelShapesAndBuildsConnectionProbes() {
+        val nestedModelsJson = """
+            {
+              "data": {
+                "models": [
+                  { "id": "qwen2.5:7b", "display_name": "Qwen 2.5 7B" },
+                  "llama3.2"
+                ]
+              }
+            }
+        """.trimIndent()
+        val nestedModels = GeminiRestClient.parseModelsResponse(nestedModelsJson, AiApiFormat.OPENAI_COMPATIBLE)
+        assertEquals(listOf("llama3.2", "qwen2.5:7b"), nestedModels.map { it.id })
+
+        val itemsJson = """
+            {
+              "items": [
+                { "model": "deepseek-chat", "displayName": "DeepSeek Chat" }
+              ]
+            }
+        """.trimIndent()
+        val itemModels = GeminiRestClient.parseModelsResponse(itemsJson, AiApiFormat.OPENAI_COMPATIBLE)
+        assertEquals(listOf("deepseek-chat"), itemModels.map { it.id })
+
+        val geminiProbe = GeminiRestClient.buildConnectionProbePayload(AiApiFormat.GEMINI, "gemini-2.5-flash")
+        assertTrue(geminiProbe.contains("\"maxOutputTokens\":128"))
+        val openAiProbe = GeminiRestClient.buildConnectionProbePayload(AiApiFormat.OPENAI_COMPATIBLE, "gpt-4o-mini")
+        assertTrue(openAiProbe.contains("\"model\":\"gpt-4o-mini\""))
+        assertTrue(openAiProbe.contains("\"max_tokens\":128"))
+        val claudeProbe = GeminiRestClient.buildConnectionProbePayload(AiApiFormat.ANTHROPIC_CLAUDE, "claude-sonnet-4")
+        assertTrue(claudeProbe.contains("\"model\":\"claude-sonnet-4\""))
+
+        val responseApiJson = """{"output_text":"OK"}"""
+        assertEquals("OK", GeminiRestClient.extractTextFromResponse(responseApiJson, AiApiFormat.OPENAI_COMPATIBLE))
+
+        val methodErr = RestApiHttpException(405, "METHOD_NOT_ALLOWED", "Method Not Allowed")
+        val methodInfo = AiErrorFormatter.format(methodErr, AiConfig(baseUrl = "https://proxy.example.com/v1"), null)
+        assertTrue(methodInfo.userMessage.contains("405"))
+
+        val connectErr = java.net.ConnectException("Failed to connect to /127.0.0.1:11434")
+        val connectInfo = AiErrorFormatter.format(connectErr, AiConfig(baseUrl = "http://127.0.0.1:11434/v1"), null)
+        assertTrue(connectInfo.userMessage.contains("Tidak dapat terhubung"))
     }
 }

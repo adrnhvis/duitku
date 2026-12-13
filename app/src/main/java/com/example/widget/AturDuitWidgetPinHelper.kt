@@ -50,9 +50,11 @@ object AturDuitWidgetPinHelper {
     }
 
     fun requestPinWidget(context: Context, variant: WidgetVariant): Boolean {
-        if (!isPinSupported(context)) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
         val appContext = context.applicationContext
         val manager = AppWidgetManager.getInstance(appContext)
+        val isSupported = runCatching { manager.isRequestPinAppWidgetSupported }.getOrDefault(false)
+        if (!isSupported) return false
         val provider = componentFor(appContext, variant)
 
         val callbackIntent = Intent(appContext, WidgetPinSuccessReceiver::class.java).apply {

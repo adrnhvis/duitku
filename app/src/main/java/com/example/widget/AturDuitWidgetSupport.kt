@@ -262,11 +262,13 @@ object AturDuitWidgetSupport {
                 val current = repo.getRemindersOnce().firstOrNull { it.id == taskId }
                 if (current != null && current.status == ReminderStatus.BELUM) {
                     repo.toggleReminderStatus(taskId)
-                    BackgroundReminderProcessor.processDueAndScheduleNext(appContext)
-                } else {
-                    val reminders = repo.getRemindersOnce()
-                    WidgetSnapshotCache.saveReminders(appContext, reminders)
-                    WidgetSnapshotCache.notifyAllWidgets(appContext)
+                }
+                val updatedReminders = repo.getRemindersOnce()
+                WidgetSnapshotCache.saveAndNotifyReminders(appContext, updatedReminders)
+                if (current != null && current.status == ReminderStatus.BELUM) {
+                    runCatching {
+                        BackgroundReminderProcessor.processDueAndScheduleNext(appContext)
+                    }
                 }
             } catch (_: Exception) {
                 WidgetSnapshotCache.notifyAllWidgets(appContext)

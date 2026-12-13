@@ -112,6 +112,15 @@ class AturDuitPositionsWidgetProvider : AppWidgetProvider() {
                             views.setTextViewText(ids.statusId, "Kurang $shortStr")
                             views.setTextColor(ids.statusId, palette.accentAmber)
                         }
+
+                        views.setOnClickPendingIntent(
+                            ids.rowId,
+                            AturDuitWidgetSupport.buildLaunchPendingIntent(
+                                context = context,
+                                requestCode = 310 + index,
+                                action = AturDuitWidgetSupport.LAUNCH_POSITIONS
+                            )
+                        )
                     }
                 }
 

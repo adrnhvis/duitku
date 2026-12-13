@@ -186,6 +186,21 @@ sealed interface AiModelImportState {
     ) : AiModelImportState
 }
 
+sealed interface AiConnectionTestState {
+    data object Idle : AiConnectionTestState
+    data object Testing : AiConnectionTestState
+    data class Success(
+        val modelId: String,
+        val formatLabel: String,
+        val latencyMs: Long,
+        val replyPreview: String
+    ) : AiConnectionTestState
+    data class Error(
+        val message: String,
+        val technicalDetail: String? = null
+    ) : AiConnectionTestState
+}
+
 data class BuiltInTestCaseResult(
     val amount: Long,
     val result: AllocationResult
@@ -264,9 +279,10 @@ data class AturDuitUiState(
     val globalSearchKindFilter: GlobalSearchKind? = null,
     // Preferensi Tema Aplikasi (Ikuti Sistem / Terang / Gelap)
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    // Konfigurasi Koneksi, Base URL, API Key, & Import Model AI
+    // Konfigurasi Koneksi, Base URL, API Key, Import Model, & Tes Koneksi AI
     val aiConfig: AiConfig = AiConfig(),
     val aiModelImportState: AiModelImportState = AiModelImportState.Idle,
+    val aiConnectionTestState: AiConnectionTestState = AiConnectionTestState.Idle,
     // Pembaruan Aplikasi via GitHub Releases (adrnhvis/duitku)
     val appUpdateConfig: AppUpdateConfig = AppUpdateConfig(),
     val appUpdateStatus: AppUpdateStatus = AppUpdateStatus.Idle,
@@ -2698,7 +2714,8 @@ class AturDuitViewModel(
     fun saveAiCredentials(
         rawBaseUrl: String,
         apiFormat: AiApiFormat,
-        rawApiKey: String
+        rawApiKey: String,
+        rawManualModelId: String = ""
     ): String? {
         onUserInteraction()
         val validatedUrl = AiConfig.validateBaseUrl(rawBaseUrl).getOrElse { err ->
@@ -2706,11 +2723,9 @@ class AturDuitViewModel(
         }
         val cleanInputKey = rawApiKey.trim()
         val existingKey = aiConfigStorage.loadCustomApiKey()
-        if (cleanInputKey.isEmpty() && existingKey.isEmpty()) {
-            return "API Key wajib diisi (minimal 8 karakter)."
-        }
-        if (cleanInputKey.isNotEmpty() && cleanInputKey.length < 8) {
-            return "Masukkan API Key yang valid (minimal 8 karakter)."
+        val isLocalHttp = validatedUrl.startsWith("http://", ignoreCase = true)
+        if (cleanInputKey.isEmpty() && existingKey.isEmpty() && !isLocalHttp) {
+            return "API Key wajib diisi untuk endpoint HTTPS."
         }
         val keyToSave = cleanInputKey.ifEmpty { null }
         val previousUrl = _uiState.value.aiConfig.normalizedBaseUrl
@@ -2722,6 +2737,10 @@ class AturDuitViewModel(
         if (!validatedUrl.equals(previousUrl, ignoreCase = true)) {
             aiConfigStorage.saveImportedModels(emptyList())
         }
+        val cleanManualModel = rawManualModelId.trim().removePrefix("models/")
+        if (cleanManualModel.isNotEmpty()) {
+            aiConfigStorage.saveSelectedModelId(cleanManualModel)
+        }
         val refreshed = aiConfigStorage.loadConfig()
         _uiState.update {
             it.copy(
@@ -2731,14 +2750,15 @@ class AturDuitViewModel(
                 } else {
                     it.aiModelImportState
                 },
+                aiConnectionTestState = AiConnectionTestState.Idle,
                 aiAdviceState = if (it.aiAdviceState is AiAdviceUiState.Error) AiAdviceUiState.Idle else it.aiAdviceState,
                 aiQuickExpenseState = if (it.aiQuickExpenseState is AiQuickExpenseState.Error) AiQuickExpenseState.Idle else it.aiQuickExpenseState
             )
         }
-        val statusMsg = if (keyToSave != null) {
-            "Konfigurasi & API Key tersimpan (${refreshed.maskedApiKey})."
-        } else {
-            "Base URL & format API diperbarui."
+        val statusMsg = when {
+            keyToSave != null -> "Konfigurasi & API Key tersimpan (${refreshed.maskedApiKey})."
+            isLocalHttp -> "Konfigurasi server lokal HTTP tersimpan."
+            else -> "Base URL & format API diperbarui."
         }
         emitMessage(statusMsg)
         return null
@@ -2763,39 +2783,35 @@ class AturDuitViewModel(
             return
         }
 
+        val isLocalHttp = validatedUrl.startsWith("http://", ignoreCase = true)
         val cleanInputKey = rawApiKey.trim()
         val effectiveKey = cleanInputKey.ifEmpty { aiConfigStorage.loadCustomApiKey() }
-        if (effectiveKey.isEmpty()) {
+        if (effectiveKey.isEmpty() && !isLocalHttp) {
             _uiState.update {
                 it.copy(
                     aiModelImportState = AiModelImportState.Error(
-                        message = "Masukkan API Key terlebih dahulu sebelum mengimpor daftar model."
-                    )
-                )
-            }
-            return
-        }
-        if (effectiveKey.length < 8) {
-            _uiState.update {
-                it.copy(
-                    aiModelImportState = AiModelImportState.Error(
-                        message = "API Key terlalu pendek (minimal 8 karakter)."
+                        message = "Masukkan API Key terlebih dahulu sebelum mengimpor daftar model dari endpoint HTTPS."
                     )
                 )
             }
             return
         }
 
+        val previousUrl = _uiState.value.aiConfig.normalizedBaseUrl
         aiConfigStorage.saveEndpointAndKey(
             baseUrl = validatedUrl,
             apiFormat = apiFormat,
             apiKey = cleanInputKey.ifEmpty { null }
         )
+        if (!validatedUrl.equals(previousUrl, ignoreCase = true)) {
+            aiConfigStorage.saveImportedModels(emptyList())
+        }
         val savedCfg = aiConfigStorage.loadConfig()
         _uiState.update {
             it.copy(
                 aiConfig = savedCfg,
-                aiModelImportState = AiModelImportState.Loading
+                aiModelImportState = AiModelImportState.Loading,
+                aiConnectionTestState = AiConnectionTestState.Idle
             )
         }
 
@@ -2847,6 +2863,109 @@ class AturDuitViewModel(
         }
     }
 
+    fun testAiConnection(
+        rawBaseUrl: String,
+        apiFormat: AiApiFormat,
+        rawApiKey: String,
+        rawModelId: String
+    ) {
+        onUserInteraction()
+        if (_uiState.value.aiConnectionTestState is AiConnectionTestState.Testing) return
+
+        val validatedUrl = AiConfig.validateBaseUrl(rawBaseUrl).getOrElse { err ->
+            _uiState.update {
+                it.copy(
+                    aiConnectionTestState = AiConnectionTestState.Error(
+                        message = err.message ?: "Base URL tidak valid."
+                    )
+                )
+            }
+            return
+        }
+
+        val isLocalHttp = validatedUrl.startsWith("http://", ignoreCase = true)
+        val cleanInputKey = rawApiKey.trim()
+        val effectiveKey = cleanInputKey.ifEmpty { aiConfigStorage.loadCustomApiKey() }
+        if (effectiveKey.isEmpty() && !isLocalHttp) {
+            _uiState.update {
+                it.copy(
+                    aiConnectionTestState = AiConnectionTestState.Error(
+                        message = "Masukkan API Key terlebih dahulu sebelum Tes Koneksi endpoint HTTPS."
+                    )
+                )
+            }
+            return
+        }
+
+        val targetModel = rawModelId.trim().removePrefix("models/")
+            .ifEmpty { aiConfigStorage.loadConfig().resolvedModelId() }
+        if (targetModel.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    aiConnectionTestState = AiConnectionTestState.Error(
+                        message = "Pilih model dari daftar impor atau ketik ID model manual terlebih dahulu."
+                    )
+                )
+            }
+            return
+        }
+
+        aiConfigStorage.saveEndpointAndKey(
+            baseUrl = validatedUrl,
+            apiFormat = apiFormat,
+            apiKey = cleanInputKey.ifEmpty { null }
+        )
+        aiConfigStorage.saveSelectedModelId(targetModel)
+        val savedCfg = aiConfigStorage.loadConfig()
+        _uiState.update {
+            it.copy(
+                aiConfig = savedCfg,
+                aiConnectionTestState = AiConnectionTestState.Testing
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val result = GeminiRestClient.testConnection(
+                    baseUrl = validatedUrl,
+                    apiFormat = apiFormat,
+                    apiKey = effectiveKey,
+                    modelId = targetModel
+                )
+                _uiState.update {
+                    it.copy(
+                        aiConnectionTestState = AiConnectionTestState.Success(
+                            modelId = result.modelId,
+                            formatLabel = result.resolvedFormat.shortLabel,
+                            latencyMs = result.latencyMs,
+                            replyPreview = result.replyPreview
+                        ),
+                        aiAdviceState = if (it.aiAdviceState is AiAdviceUiState.Error) AiAdviceUiState.Idle else it.aiAdviceState,
+                        aiQuickExpenseState = if (it.aiQuickExpenseState is AiQuickExpenseState.Error) AiQuickExpenseState.Idle else it.aiQuickExpenseState
+                    )
+                }
+                emitMessage("Tes koneksi AI berhasil (${result.modelId} • ${result.latencyMs} ms).")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(AI_TAG, "AI connection test failed: ${AiErrorFormatter.sanitizeSecret(e.message.orEmpty(), effectiveKey)}")
+                val info = AiErrorFormatter.format(
+                    error = e,
+                    activeConfig = _uiState.value.aiConfig,
+                    secretToMask = effectiveKey
+                )
+                _uiState.update {
+                    it.copy(
+                        aiConnectionTestState = AiConnectionTestState.Error(
+                            message = info.userMessage,
+                            technicalDetail = info.technicalDetail
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     fun selectAiModel(modelId: String): String? {
         onUserInteraction()
         val clean = modelId.trim().removePrefix("models/")
@@ -2858,6 +2977,7 @@ class AturDuitViewModel(
         _uiState.update {
             it.copy(
                 aiConfig = refreshed,
+                aiConnectionTestState = AiConnectionTestState.Idle,
                 aiAdviceState = if (it.aiAdviceState is AiAdviceUiState.Error) AiAdviceUiState.Idle else it.aiAdviceState,
                 aiQuickExpenseState = if (it.aiQuickExpenseState is AiQuickExpenseState.Error) AiQuickExpenseState.Idle else it.aiQuickExpenseState
             )
@@ -2874,6 +2994,7 @@ class AturDuitViewModel(
             it.copy(
                 aiConfig = refreshed,
                 aiModelImportState = AiModelImportState.Idle,
+                aiConnectionTestState = AiConnectionTestState.Idle,
                 aiAdviceState = if (it.aiAdviceState is AiAdviceUiState.Error) AiAdviceUiState.Idle else it.aiAdviceState,
                 aiQuickExpenseState = if (it.aiQuickExpenseState is AiQuickExpenseState.Error) AiQuickExpenseState.Idle else it.aiQuickExpenseState
             )

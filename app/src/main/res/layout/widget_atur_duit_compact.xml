@@ -29,7 +29,7 @@
                 android:maxLines="1"
                 android:text="@string/widget_label_jajan"
                 android:textColor="@color/widget_text_secondary"
-                android:textSize="10sp" />
+                android:textSize="11sp" />
 
             <TextView
                 android:id="@+id/widget_compact_balance"

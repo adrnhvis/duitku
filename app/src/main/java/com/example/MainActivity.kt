@@ -1218,6 +1218,7 @@ fun AturDuitApp(
                                             onClearCustomAiApiKey = viewModel::clearCustomAiApiKey,
                                             onImportAiModels = viewModel::importAiModels,
                                             onSelectAiModel = viewModel::selectAiModel,
+                                            onTestAiConnection = viewModel::testAiConnection,
                                             onSaveGeneralSettings = viewModel::saveGeneralSettings,
                                             onAddExpenseCategory = viewModel::addExpenseCategory,
                                             onRenameExpenseCategory = viewModel::renameExpenseCategory,

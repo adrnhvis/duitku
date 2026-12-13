@@ -132,10 +132,11 @@ fun SettingsScreen(
     section: SettingsSection,
     uiState: AturDuitUiState,
     onSelectThemeMode: (ThemeMode) -> Unit,
-    onSaveAiCredentials: (String, AiApiFormat, String) -> String? = { _, _, _ -> null },
+    onSaveAiCredentials: (String, AiApiFormat, String, String) -> String? = { _, _, _, _ -> null },
     onClearCustomAiApiKey: () -> Unit = {},
     onImportAiModels: (String, AiApiFormat, String) -> Unit = { _, _, _ -> },
     onSelectAiModel: (String) -> String? = { null },
+    onTestAiConnection: (String, AiApiFormat, String, String) -> Unit = { _, _, _, _ -> },
     onSaveGeneralSettings: (totalTarget: Long, bufferRatio: Int) -> Unit,
     onAddExpenseCategory: (String) -> String?,
     onRenameExpenseCategory: (String, String) -> String?,
@@ -388,10 +389,12 @@ fun SettingsScreen(
                 AiConfigSettingsSection(
                     aiConfig = uiState.aiConfig,
                     importState = uiState.aiModelImportState,
+                    testState = uiState.aiConnectionTestState,
                     onSaveCredentials = onSaveAiCredentials,
                     onClearApiKey = onClearCustomAiApiKey,
                     onImportModels = onImportAiModels,
-                    onSelectModel = onSelectAiModel
+                    onSelectModel = onSelectAiModel,
+                    onTestConnection = onTestAiConnection
                 )
             }
         }

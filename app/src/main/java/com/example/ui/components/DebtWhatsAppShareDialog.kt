@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -158,7 +159,7 @@ fun DebtWhatsAppShareDialog(
                             return@Button
                         }
                         val waUrl = "https://wa.me/$normalized?text=${Uri.encode(cleanMsg)}"
-                        val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(waUrl)).apply {
+                        val viewIntent = Intent(Intent.ACTION_VIEW, waUrl.toUri()).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         try {

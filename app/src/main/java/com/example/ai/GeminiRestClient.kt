@@ -34,9 +34,17 @@ sealed interface RestSchemaNode {
     ) : RestSchemaNode
 }
 
+data class AiConnectionTestResult(
+    val modelId: String,
+    val resolvedFormat: AiApiFormat,
+    val endpointUrl: String,
+    val latencyMs: Long,
+    val replyPreview: String
+)
+
 /**
- * Klien REST multi-penyedia untuk Gemini, OpenAI-compatible (OpenAI, OpenRouter, DeepSeek, Groq, proxy),
- * dan Anthropic Claude, termasuk fitur import daftar model dari endpoint `/models`.
+ * Klien REST multi-penyedia untuk Gemini, OpenAI-compatible (OpenAI, OpenRouter, DeepSeek, Groq, proxy, server lokal),
+ * dan Anthropic Claude, termasuk import daftar model dari endpoint `/models` serta uji koneksi langsung.
  */
 object GeminiRestClient {
 
@@ -44,22 +52,16 @@ object GeminiRestClient {
     private const val READ_TIMEOUT_MS = 45_000
     private const val TOTAL_TIMEOUT_MS = 55_000L
     private const val MODELS_TIMEOUT_MS = 25_000L
+    private const val TEST_TIMEOUT_MS = 22_000L
+    private const val MAX_REDIRECTS = 4
     private const val ANTHROPIC_VERSION = "2023-06-01"
+    private const val USER_AGENT = "AturDuit/1.0 (Android)"
 
     suspend fun fetchAvailableModels(
         baseUrl: String,
         apiFormat: AiApiFormat,
         apiKey: String
     ): List<ImportedAiModel> {
-        val cleanKey = apiKey.trim()
-        if (cleanKey.isEmpty()) {
-            throw AiFormattedException(
-                AiErrorInfo(
-                    userMessage = "API Key AI belum diisi. Masukkan API Key terlebih dahulu sebelum import model.",
-                    technicalDetail = "Jenis: MissingApiKey\nPenyebab: API key kosong saat mencoba import daftar model."
-                )
-            )
-        }
         val validatedUrl = AiConfig.validateBaseUrl(baseUrl).getOrElse { err ->
             throw AiFormattedException(
                 AiErrorInfo(
@@ -68,23 +70,133 @@ object GeminiRestClient {
                 )
             )
         }
+        val cleanKey = apiKey.trim()
+        val isLocalHttp = validatedUrl.startsWith("http://", ignoreCase = true)
+        if (cleanKey.isEmpty() && !isLocalHttp) {
+            throw AiFormattedException(
+                AiErrorInfo(
+                    userMessage = "API Key AI belum diisi. Masukkan API Key terlebih dahulu sebelum import model.",
+                    technicalDetail = "Jenis: MissingApiKey\nPenyebab: API key kosong saat mencoba import daftar model."
+                )
+            )
+        }
         val resolvedFormat = AiConfig.resolveApiFormat(validatedUrl, apiFormat)
         val endpointUrl = buildModelsUrl(validatedUrl, resolvedFormat)
 
-        val bodyText = withTimeout(MODELS_TIMEOUT_MS) {
-            withContext(Dispatchers.IO) {
-                executeGet(
-                    urlString = endpointUrl,
-                    headers = buildAuthHeaders(resolvedFormat, cleanKey)
+        val bodyText = try {
+            withTimeout(MODELS_TIMEOUT_MS) {
+                withContext(Dispatchers.IO) {
+                    executeGet(
+                        urlString = endpointUrl,
+                        headers = buildAuthHeaders(resolvedFormat, cleanKey)
+                    )
+                }
+            }
+        } catch (e: RestApiHttpException) {
+            if (e.httpCode == 404 || e.httpCode == 405 || e.httpCode == 501) {
+                throw AiFormattedException(
+                    AiErrorInfo(
+                        userMessage = "Server/proxy ini tidak menyediakan daftar model otomatis (HTTP ${e.httpCode}). Ketik ID model manual di kolom bawah lalu klik Tes Koneksi.",
+                        technicalDetail = "Format: ${resolvedFormat.label} | Endpoint: $endpointUrl\nJenis: RestApiHttpException (HTTP ${e.httpCode})\nPenyebab: ${e.message}"
+                    ),
+                    cause = e
                 )
             }
+            throw e
         }
 
         val models = parseModelsResponse(bodyText, resolvedFormat)
         if (models.isEmpty()) {
-            throw IllegalStateException("Server tidak mengembalikan daftar model yang bisa digunakan untuk format ${resolvedFormat.label}.")
+            throw AiFormattedException(
+                AiErrorInfo(
+                    userMessage = "Server tidak mengembalikan daftar model yang terbaca untuk format ${resolvedFormat.label}. Ketik ID model manual di bawah lalu klik Tes Koneksi.",
+                    technicalDetail = "Format: ${resolvedFormat.label} | Endpoint: $endpointUrl\nCuplikan respons: ${bodyText.take(260)}"
+                )
+            )
         }
         return models
+    }
+
+    suspend fun testConnection(
+        baseUrl: String,
+        apiFormat: AiApiFormat,
+        apiKey: String,
+        modelId: String
+    ): AiConnectionTestResult {
+        val validatedUrl = AiConfig.validateBaseUrl(baseUrl).getOrElse { err ->
+            throw AiFormattedException(
+                AiErrorInfo(
+                    userMessage = err.message ?: "Base URL tidak valid.",
+                    technicalDetail = "Base URL: $baseUrl\nJenis: InvalidBaseUrl"
+                )
+            )
+        }
+        val cleanKey = apiKey.trim()
+        val isLocalHttp = validatedUrl.startsWith("http://", ignoreCase = true)
+        if (cleanKey.isEmpty() && !isLocalHttp) {
+            throw AiFormattedException(
+                AiErrorInfo(
+                    userMessage = "API Key AI belum diisi. Masukkan API Key untuk endpoint HTTPS terlebih dahulu.",
+                    technicalDetail = "Jenis: MissingCustomApiKey\nPenyebab: API key kosong saat tes koneksi."
+                )
+            )
+        }
+        val cleanModel = modelId.trim().removePrefix("models/")
+        if (cleanModel.isEmpty()) {
+            throw AiFormattedException(
+                AiErrorInfo(
+                    userMessage = "ID Model AI belum diisi. Pilih dari daftar impor atau ketik ID model manual sebelum Tes Koneksi.",
+                    technicalDetail = "Jenis: MissingModelId\nPenyebab: Model ID kosong saat tes koneksi."
+                )
+            )
+        }
+
+        val resolvedFormat = AiConfig.resolveApiFormat(validatedUrl, apiFormat)
+        val endpointUrl = buildGenerateUrl(validatedUrl, resolvedFormat, cleanModel)
+        val headers = buildAuthHeaders(resolvedFormat, cleanKey)
+        val probePayload = buildConnectionProbePayload(resolvedFormat, cleanModel)
+
+        val startMs = System.currentTimeMillis()
+        val rawReply = withTimeout(TEST_TIMEOUT_MS) {
+            withContext(Dispatchers.IO) {
+                val response = executePost(endpointUrl, headers, probePayload)
+                extractTextFromResponse(response, resolvedFormat)
+            }
+        }
+        val latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+        val preview = rawReply.trim().replace(Regex("\\s+"), " ").take(80)
+        return AiConnectionTestResult(
+            modelId = cleanModel,
+            resolvedFormat = resolvedFormat,
+            endpointUrl = endpointUrl,
+            latencyMs = latencyMs,
+            replyPreview = preview.ifBlank { "OK" }
+        )
+    }
+
+    fun buildConnectionProbePayload(format: AiApiFormat, modelId: String): String {
+        val probePrompt = "Balas singkat dengan kata: OK"
+        return when (format) {
+            AiApiFormat.GEMINI, AiApiFormat.AUTO -> buildString {
+                append("{\"contents\":[{\"parts\":[{\"text\":")
+                appendJsonString(this, probePrompt)
+                append("}]}],\"generationConfig\":{\"maxOutputTokens\":128}}")
+            }
+            AiApiFormat.OPENAI_COMPATIBLE -> buildString {
+                append("{\"model\":")
+                appendJsonString(this, modelId.trim())
+                append(",\"temperature\":0,\"max_tokens\":128,\"messages\":[{\"role\":\"user\",\"content\":")
+                appendJsonString(this, probePrompt)
+                append("}]}")
+            }
+            AiApiFormat.ANTHROPIC_CLAUDE -> buildString {
+                append("{\"model\":")
+                appendJsonString(this, modelId.trim())
+                append(",\"max_tokens\":128,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":")
+                appendJsonString(this, probePrompt)
+                append("}]}]}")
+            }
+        }
     }
 
     suspend fun generateJson(
@@ -97,8 +209,18 @@ object GeminiRestClient {
         maxOutputTokens: Int,
         imageBase64Jpeg: String? = null
     ): String {
+        val validatedUrl = AiConfig.validateBaseUrl(baseUrl).getOrElse { err ->
+            throw AiFormattedException(
+                AiErrorInfo(
+                    userMessage = err.message ?: "Base URL tidak valid.",
+                    technicalDetail = "Base URL: $baseUrl\nJenis: InvalidBaseUrl"
+                )
+            )
+        }
+
         val cleanKey = apiKey.trim()
-        if (cleanKey.isEmpty()) {
+        val isLocalHttp = validatedUrl.startsWith("http://", ignoreCase = true)
+        if (cleanKey.isEmpty() && !isLocalHttp) {
             throw AiFormattedException(
                 AiErrorInfo(
                     userMessage = "API Key AI belum diatur. Isi Base URL, API Key, dan pilih model di Pengaturan > Konfigurasi AI.",
@@ -113,15 +235,6 @@ object GeminiRestClient {
                 AiErrorInfo(
                     userMessage = "Model AI belum dipilih. Klik Import Model atau ketik ID model di Pengaturan > Konfigurasi AI.",
                     technicalDetail = "Jenis: MissingModelId\nPenyebab: ID model aktif kosong."
-                )
-            )
-        }
-
-        val validatedUrl = AiConfig.validateBaseUrl(baseUrl).getOrElse { err ->
-            throw AiFormattedException(
-                AiErrorInfo(
-                    userMessage = err.message ?: "Base URL tidak valid.",
-                    technicalDetail = "Base URL: $baseUrl\nJenis: InvalidBaseUrl"
                 )
             )
         }
@@ -209,47 +322,35 @@ object GeminiRestClient {
     }
 
     private fun shouldRetryWithoutStrictJsonSchema(e: RestApiHttpException): Boolean {
-        if (e.httpCode != 400) return false
+        if (e.httpCode != 400 && e.httpCode != 422) return false
         val lower = e.message.lowercase()
         return "schema" in lower ||
             "responsemimetype" in lower ||
             "response_mime_type" in lower ||
             "json mode" in lower ||
             "developer instruction" in lower ||
-            "not enabled for" in lower
+            "not enabled for" in lower ||
+            "unknown name" in lower ||
+            "invalid json payload" in lower ||
+            "unsupported" in lower
     }
 
     private fun shouldRetryWithoutOpenAiResponseFormat(e: RestApiHttpException): Boolean {
         if (e.httpCode != 400 && e.httpCode != 422) return false
         val lower = e.message.lowercase()
-        return "response_format" in lower || "json_object" in lower || "structured" in lower
+        return "response_format" in lower ||
+            "json_object" in lower ||
+            "structured" in lower ||
+            "unsupported" in lower
     }
 
     private fun executeGet(urlString: String, headers: Map<String, String>): String {
-        val url = URL(urlString)
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            setRequestProperty("Accept", "application/json")
-            headers.forEach { (k, v) -> setRequestProperty(k, v) }
-        }
-        return try {
-            val statusCode = conn.responseCode
-            val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
-            val bodyText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (statusCode !in 200..299) {
-                val (errStatus, errMsg) = parseErrorPayload(bodyText)
-                throw RestApiHttpException(
-                    httpCode = statusCode,
-                    apiStatus = errStatus,
-                    message = errMsg.ifBlank { "HTTP $statusCode dari server AI" }
-                )
-            }
-            bodyText
-        } finally {
-            conn.disconnect()
-        }
+        return executeRequestWithRedirects(
+            method = "GET",
+            urlString = urlString,
+            headers = headers,
+            payload = null
+        )
     }
 
     private fun executePost(
@@ -257,39 +358,99 @@ object GeminiRestClient {
         headers: Map<String, String>,
         payload: String
     ): String {
-        val url = URL(urlString)
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            setRequestProperty("Accept", "application/json")
-            headers.forEach { (k, v) -> setRequestProperty(k, v) }
-        }
-        return try {
-            conn.outputStream.use { out ->
-                out.write(payload.toByteArray(Charsets.UTF_8))
+        return executeRequestWithRedirects(
+            method = "POST",
+            urlString = urlString,
+            headers = headers,
+            payload = payload
+        )
+    }
+
+    private fun executeRequestWithRedirects(
+        method: String,
+        urlString: String,
+        headers: Map<String, String>,
+        payload: String?
+    ): String {
+        var currentUrl = urlString
+        var currentMethod = method
+        var currentHeaders = headers
+
+        for (redirectHop in 0..MAX_REDIRECTS) {
+            val url = URL(currentUrl)
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                requestMethod = currentMethod
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", USER_AGENT)
+                if (currentMethod == "POST" && payload != null) {
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                currentHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
             }
-            val statusCode = conn.responseCode
-            val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
-            val bodyText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (statusCode !in 200..299) {
-                val (errStatus, errMsg) = parseErrorPayload(bodyText)
-                throw RestApiHttpException(
-                    httpCode = statusCode,
-                    apiStatus = errStatus,
-                    message = errMsg.ifBlank { "HTTP $statusCode dari server AI" }
-                )
+
+            try {
+                if (currentMethod == "POST" && payload != null) {
+                    conn.outputStream.use { out ->
+                        out.write(payload.toByteArray(Charsets.UTF_8))
+                    }
+                }
+                val statusCode = conn.responseCode
+                if (statusCode in listOf(301, 302, 303, 307, 308) && redirectHop < MAX_REDIRECTS) {
+                    val location = conn.getHeaderField("Location")?.trim().orEmpty()
+                    if (location.isNotEmpty()) {
+                        val nextUrl = URI(currentUrl).resolve(location).toString()
+                        val prevHost = runCatching { URI(currentUrl).host.orEmpty() }.getOrDefault("")
+                        val nextHost = runCatching { URI(nextUrl).host.orEmpty() }.getOrDefault("")
+                        if (!prevHost.equals(nextHost, ignoreCase = true)) {
+                            currentHeaders = currentHeaders.filterKeys { key ->
+                                !key.equals("Authorization", ignoreCase = true) &&
+                                    !key.equals("x-goog-api-key", ignoreCase = true) &&
+                                    !key.equals("x-api-key", ignoreCase = true)
+                            }
+                        }
+                        if (statusCode == 303 && currentMethod == "POST") {
+                            currentMethod = "GET"
+                        }
+                        currentUrl = nextUrl
+                        continue
+                    }
+                }
+
+                val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
+                val bodyText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                if (statusCode !in 200..299) {
+                    val (errStatus, errMsg) = parseErrorPayload(bodyText)
+                    throw RestApiHttpException(
+                        httpCode = statusCode,
+                        apiStatus = errStatus,
+                        message = errMsg.ifBlank { "HTTP $statusCode dari server AI" }
+                    )
+                }
+                return bodyText
+            } finally {
+                conn.disconnect()
             }
-            bodyText
-        } finally {
-            conn.disconnect()
         }
+        throw RestApiHttpException(
+            httpCode = 310,
+            apiStatus = "TOO_MANY_REDIRECTS",
+            message = "Terlalu banyak pengalihan URL (redirect) dari server AI."
+        )
     }
 
     fun buildAuthHeaders(format: AiApiFormat, apiKey: String): Map<String, String> {
         val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return if (format == AiApiFormat.ANTHROPIC_CLAUDE) {
+                mapOf("anthropic-version" to ANTHROPIC_VERSION)
+            } else {
+                emptyMap()
+            }
+        }
         return when (format) {
             AiApiFormat.GEMINI, AiApiFormat.AUTO -> mapOf("x-goog-api-key" to cleanKey)
             AiApiFormat.OPENAI_COMPATIBLE -> mapOf("Authorization" to "Bearer $cleanKey")
@@ -343,10 +504,16 @@ object GeminiRestClient {
         if (responseJson.isBlank()) return emptyList()
         val parsedList: List<ImportedAiModel> = when (val parsed = RestJsonParser(responseJson).parseAny()) {
             is Map<*, *> -> {
+                val dataMap = parsed["data"] as? Map<*, *>
                 val rawArray = when {
                     format == AiApiFormat.GEMINI && parsed["models"] is List<*> -> parsed["models"] as List<*>
                     parsed["data"] is List<*> -> parsed["data"] as List<*>
                     parsed["models"] is List<*> -> parsed["models"] as List<*>
+                    parsed["items"] is List<*> -> parsed["items"] as List<*>
+                    parsed["results"] is List<*> -> parsed["results"] as List<*>
+                    parsed["result"] is List<*> -> parsed["result"] as List<*>
+                    dataMap?.get("data") is List<*> -> dataMap["data"] as List<*>
+                    dataMap?.get("models") is List<*> -> dataMap["models"] as List<*>
                     else -> emptyList<Any?>()
                 }
                 rawArray.mapNotNull { entry -> parseModelEntry(entry, format) }
@@ -600,6 +767,9 @@ object GeminiRestClient {
     }
 
     private fun extractOpenAiResponseText(root: Map<String, Any?>): String {
+        val outputText = root["output_text"] as? String
+        if (!outputText.isNullOrBlank()) return outputText
+
         val choices = root["choices"] as? List<*>
         if (choices.isNullOrEmpty()) {
             throw IllegalStateException("Server OpenAI-compatible tidak mengembalikan pilihan jawaban.")
@@ -607,6 +777,10 @@ object GeminiRestClient {
         val first = choices.firstOrNull() as? Map<*, *>
             ?: throw IllegalStateException("Struktur respons OpenAI-compatible tidak valid.")
         val message = first["message"] as? Map<*, *>
+        val refusal = (message?.get("refusal") as? String)?.trim().orEmpty()
+        if (refusal.isNotEmpty()) {
+            throw IllegalStateException("Model menolak permintaan: $refusal")
+        }
         val rawContent = message?.get("content") ?: first["text"]
         val text = when (rawContent) {
             is String -> rawContent

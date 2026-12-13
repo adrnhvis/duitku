@@ -143,6 +143,7 @@ object AppUpdateInstaller {
     }
 
     fun openUnknownSourcesSettings(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
         return runCatching {
             val settingsIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,

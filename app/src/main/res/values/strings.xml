@@ -16,7 +16,7 @@
     <string name="widget_positions_label">Atur Duit • Daftar Pos Prioritas</string>
     <string name="widget_positions_desc">Pantau saldo, target, dan kekurangan hingga 4 Pos prioritas langsung dari layar utama.</string>
     <string name="widget_reminders_label">Atur Duit • Tagihan &amp; Hutang</string>
-    <string name="widget_reminders_desc">Lihat hingga 3 tagihan, tugas, atau hutang-piutang terdekat yang belum selesai.</string>
+    <string name="widget_reminders_desc">Lihat hingga 3 daftar Hutang Saya atau Piutang terdekat yang belum lunas.</string>
     <string name="widget_tasks_label">Atur Duit • Tugas &amp; Deadline</string>
     <string name="widget_tasks_desc">Pantau tugas dan deadline terdekat dengan tombol centang selesai langsung dari layar utama.</string>
     <string name="widget_notes_label">Atur Duit • Catatan &amp; Notepad</string>
@@ -38,7 +38,7 @@
     <string name="widget_positions_title">Pos Prioritas</string>
     <string name="widget_positions_empty">Belum ada Pos prioritas. Ketuk untuk menambah Pos.</string>
     <string name="widget_reminders_title">Tagihan &amp; Hutang</string>
-    <string name="widget_reminders_empty">Tidak ada tagihan atau hutang aktif. Ketuk untuk lihat tugas.</string>
+    <string name="widget_reminders_empty">Tidak ada hutang atau piutang aktif. Ketuk untuk membuka Hutang &amp; Piutang.</string>
     <string name="widget_tasks_title">Tugas &amp; Deadline</string>
     <string name="widget_tasks_empty">Semua tugas dan deadline selesai. Ketuk untuk tambah tugas.</string>
     <string name="widget_task_mark_done_cd">Tandai tugas selesai</string>

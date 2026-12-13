@@ -3,6 +3,7 @@ package com.example.widget
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
+import androidx.core.content.edit
 import com.example.domain.AllocationEngine
 import com.example.domain.ReminderEngine
 import com.example.domain.model.AppDataSnapshot
@@ -79,17 +80,17 @@ object WidgetSnapshotCache {
         )
 
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
-            .putLong(KEY_TOTAL_TARGET, snapshot.totalTarget)
-            .putLong(KEY_BUFFER_BALANCE, snapshot.bufferBalance)
-            .putLong(KEY_JAJAN_BALANCE, snapshot.jajanBalance)
-            .putLong(KEY_TODAY_INCOME, todayIncome)
-            .putString(KEY_TODAY_DATE_ISO, todayIso)
-            .putLong(KEY_UPDATED_AT_MILLIS, nowMillis)
-            .putBoolean(KEY_HAS_DATA, true)
-            .putLong(KEY_TOTAL_POS_SHORTFALL, totalShortfall)
-            .putString(KEY_TOP_POSITIONS, encodedPositions)
-            .apply()
+        prefs.edit {
+            putLong(KEY_TOTAL_TARGET, snapshot.totalTarget)
+            putLong(KEY_BUFFER_BALANCE, snapshot.bufferBalance)
+            putLong(KEY_JAJAN_BALANCE, snapshot.jajanBalance)
+            putLong(KEY_TODAY_INCOME, todayIncome)
+            putString(KEY_TODAY_DATE_ISO, todayIso)
+            putLong(KEY_UPDATED_AT_MILLIS, nowMillis)
+            putBoolean(KEY_HAS_DATA, true)
+            putLong(KEY_TOTAL_POS_SHORTFALL, totalShortfall)
+            putString(KEY_TOP_POSITIONS, encodedPositions)
+        }
     }
 
     fun saveReminders(
@@ -115,11 +116,11 @@ object WidgetSnapshotCache {
             )
         )
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
-            .putString(KEY_UPCOMING_REMINDERS, encodedReminders)
-            .putString(KEY_UPCOMING_TASKS, encodedTasks)
-            .putBoolean(KEY_HAS_REMINDERS_DATA, true)
-            .apply()
+        prefs.edit {
+            putString(KEY_UPCOMING_REMINDERS, encodedReminders)
+            putString(KEY_UPCOMING_TASKS, encodedTasks)
+            putBoolean(KEY_HAS_REMINDERS_DATA, true)
+        }
     }
 
     fun saveNotes(
@@ -135,10 +136,10 @@ object WidgetSnapshotCache {
             )
         )
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
-            .putString(KEY_UPCOMING_NOTES, encodedNotes)
-            .putBoolean(KEY_HAS_NOTES_DATA, true)
-            .apply()
+        prefs.edit {
+            putString(KEY_UPCOMING_NOTES, encodedNotes)
+            putBoolean(KEY_HAS_NOTES_DATA, true)
+        }
     }
 
     fun readCachedDisplay(
@@ -185,7 +186,7 @@ object WidgetSnapshotCache {
     fun setBalanceHidden(context: Context, hidden: Boolean) {
         synchronized(privacyLock) {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit().putBoolean(KEY_BALANCE_HIDDEN, hidden).commit()
+            prefs.edit { putBoolean(KEY_BALANCE_HIDDEN, hidden) }
         }
         WidgetSettingsBus.emitChanged()
         notifyAllWidgets(context)
@@ -195,7 +196,7 @@ object WidgetSnapshotCache {
         val next = synchronized(privacyLock) {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val updated = !prefs.getBoolean(KEY_BALANCE_HIDDEN, false)
-            prefs.edit().putBoolean(KEY_BALANCE_HIDDEN, updated).commit()
+            prefs.edit { putBoolean(KEY_BALANCE_HIDDEN, updated) }
             updated
         }
         WidgetSettingsBus.emitChanged()
@@ -210,7 +211,7 @@ object WidgetSnapshotCache {
 
     fun setWidgetThemeMode(context: Context, mode: WidgetThemeMode) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_WIDGET_THEME_MODE, mode.key).commit()
+        prefs.edit { putString(KEY_WIDGET_THEME_MODE, mode.key) }
         WidgetSettingsBus.emitChanged()
         notifyAllWidgets(context)
     }
@@ -222,7 +223,7 @@ object WidgetSnapshotCache {
 
     fun setMainSummaryStyle(context: Context, style: WidgetMainSummaryStyle) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_MAIN_SUMMARY_STYLE, style.key).commit()
+        prefs.edit { putString(KEY_MAIN_SUMMARY_STYLE, style.key) }
         WidgetSettingsBus.emitChanged()
         notifyAllWidgets(context)
     }

@@ -25,11 +25,13 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -41,6 +43,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,16 +64,19 @@ import com.example.ai.AiApiFormat
 import com.example.ai.AiConfig
 import com.example.ai.AiProviderPreset
 import com.example.ui.theme.LocalSemanticColors
+import com.example.ui.viewmodel.AiConnectionTestState
 import com.example.ui.viewmodel.AiModelImportState
 
 @Composable
 fun AiConfigSettingsSection(
     aiConfig: AiConfig,
     importState: AiModelImportState,
-    onSaveCredentials: (baseUrl: String, apiFormat: AiApiFormat, apiKey: String) -> String?,
+    testState: AiConnectionTestState = AiConnectionTestState.Idle,
+    onSaveCredentials: (baseUrl: String, apiFormat: AiApiFormat, apiKey: String, manualModelId: String) -> String?,
     onClearApiKey: () -> Unit,
     onImportModels: (baseUrl: String, apiFormat: AiApiFormat, apiKey: String) -> Unit,
-    onSelectModel: (String) -> String?
+    onSelectModel: (String) -> String?,
+    onTestConnection: (baseUrl: String, apiFormat: AiApiFormat, apiKey: String, modelId: String) -> Unit = { _, _, _, _ -> }
 ) {
     val sem = LocalSemanticColors.current
 
@@ -119,6 +125,20 @@ fun AiConfigSettingsSection(
     }
 
     val isImporting = importState is AiModelImportState.Loading
+    val isTesting = testState is AiConnectionTestState.Testing
+    val isBusy = isImporting || isTesting
+    val isLocalHttpDraft = remember(baseUrlDraft) {
+        AiConfig.normalizeBaseUrl(baseUrlDraft).startsWith("http://", ignoreCase = true)
+    }
+
+    LaunchedEffect(importState, testState, aiConfig.hasCustomApiKey) {
+        if ((importState is AiModelImportState.Success || testState is AiConnectionTestState.Success) &&
+            aiConfig.hasCustomApiKey &&
+            apiKeyDraft.isNotBlank()
+        ) {
+            apiKeyDraft = ""
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         // 1. Base URL, Format API & API Key Sendiri (Wajib)
@@ -175,7 +195,7 @@ fun AiConfigSettingsSection(
                     StatusPillBadge(
                         text = when {
                             aiConfig.isConfigured -> "Siap Pakai"
-                            aiConfig.hasCustomApiKey -> "Pilih Model"
+                            aiConfig.hasCustomApiKey || aiConfig.isLocalHttpEndpoint -> "Pilih Model"
                             else -> "Perlu Key"
                         },
                         isSuccess = aiConfig.isConfigured
@@ -296,10 +316,10 @@ fun AiConfigSettingsSection(
                     },
                     label = {
                         Text(
-                            if (aiConfig.hasCustomApiKey) {
-                                "Ganti API Key (kosongkan jika tetap)"
-                            } else {
-                                "Masukkan API Key Sendiri (Wajib)"
+                            when {
+                                aiConfig.hasCustomApiKey -> "Ganti API Key (kosongkan jika tetap)"
+                                isLocalHttpDraft -> "API Key (opsional untuk http:// lokal)"
+                                else -> "Masukkan API Key Sendiri (Wajib)"
                             }
                         )
                     },
@@ -346,7 +366,12 @@ fun AiConfigSettingsSection(
                 ) {
                     Button(
                         onClick = {
-                            val err = onSaveCredentials(baseUrlDraft, apiFormatDraft, apiKeyDraft)
+                            val err = onSaveCredentials(
+                                baseUrlDraft,
+                                apiFormatDraft,
+                                apiKeyDraft,
+                                manualModelDraft
+                            )
                             if (err == null) {
                                 apiKeyDraft = ""
                                 credentialError = null
@@ -354,7 +379,7 @@ fun AiConfigSettingsSection(
                                 credentialError = err
                             }
                         },
-                        enabled = !isImporting,
+                        enabled = !isBusy,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -362,7 +387,11 @@ fun AiConfigSettingsSection(
                         shape = MaterialTheme.shapes.small
                     ) {
                         Text(
-                            text = if (aiConfig.hasCustomApiKey) "Simpan Konfigurasi" else "Simpan Key & URL",
+                            text = if (aiConfig.hasCustomApiKey || isLocalHttpDraft) {
+                                "Simpan Konfigurasi"
+                            } else {
+                                "Simpan Key & URL"
+                            },
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
@@ -374,7 +403,7 @@ fun AiConfigSettingsSection(
                                 credentialError = null
                                 onClearApiKey()
                             },
-                            enabled = !isImporting,
+                            enabled = !isBusy,
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("clear_ai_custom_key_button"),
@@ -462,7 +491,7 @@ fun AiConfigSettingsSection(
                         credentialError = null
                         onImportModels(baseUrlDraft, apiFormatDraft, apiKeyDraft)
                     },
-                    enabled = !isImporting,
+                    enabled = !isBusy,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -652,22 +681,109 @@ fun AiConfigSettingsSection(
                         .testTag("ai_custom_model_input")
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = {
-                        val err = onSelectModel(manualModelDraft)
-                        manualModelError = err
-                    },
-                    enabled = manualModelDraft.trim().isNotEmpty(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("save_ai_custom_model_button"),
-                    shape = MaterialTheme.shapes.small
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "Terapkan Model",
-                        style = MaterialTheme.typography.labelLarge
-                    )
+                    OutlinedButton(
+                        onClick = {
+                            val err = onSelectModel(manualModelDraft)
+                            manualModelError = err
+                        },
+                        enabled = !isBusy && manualModelDraft.trim().isNotEmpty(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("save_ai_custom_model_button"),
+                        shape = MaterialTheme.shapes.small
+                    ) {
+                        Text(
+                            text = "Terapkan Model",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+
+                    FilledTonalButton(
+                        onClick = {
+                            credentialError = null
+                            manualModelError = null
+                            onTestConnection(
+                                baseUrlDraft,
+                                apiFormatDraft,
+                                apiKeyDraft,
+                                manualModelDraft
+                            )
+                        },
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("ai_test_connection_button"),
+                        shape = MaterialTheme.shapes.small
+                    ) {
+                        if (isTesting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Menguji...",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.NetworkCheck,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Tes Koneksi",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+                }
+
+                when (testState) {
+                    is AiConnectionTestState.Success -> {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        AlertBanner(
+                            tone = BannerTone.Success,
+                            modifier = Modifier.testTag("ai_test_success_banner")
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Koneksi berhasil • ${testState.formatLabel} • ${testState.modelId} (${testState.latencyMs} ms)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Respons uji: \"${testState.replyPreview}\"",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    is AiConnectionTestState.Error -> {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        AlertBanner(
+                            tone = BannerTone.Danger,
+                            modifier = Modifier.testTag("ai_test_error_banner")
+                        ) {
+                            AiErrorDetailBlock(
+                                message = testState.message,
+                                technicalDetail = testState.technicalDetail,
+                                detailToggleTag = "ai_test_error_detail_toggle"
+                            )
+                        }
+                    }
+
+                    else -> Unit
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))

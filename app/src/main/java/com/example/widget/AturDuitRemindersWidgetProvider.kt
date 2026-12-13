@@ -56,9 +56,9 @@ class AturDuitRemindersWidgetProvider : AppWidgetProvider() {
             val reminders = display.upcomingReminders
 
             val subtitleText = when {
-                !display.hasRemindersData -> "Ketuk segarkan untuk memuat agenda"
-                reminders.isEmpty() -> "Semua agenda selesai"
-                else -> "${reminders.size} agenda terdekat"
+                !display.hasRemindersData -> "Ketuk segarkan untuk memuat hutang"
+                reminders.isEmpty() -> "Semua hutang & piutang lunas"
+                else -> "${reminders.size} hutang/piutang terdekat"
             }
 
             appWidgetIds.forEach { widgetId ->
@@ -131,7 +131,7 @@ class AturDuitRemindersWidgetProvider : AppWidgetProvider() {
                     AturDuitWidgetSupport.buildLaunchPendingIntent(
                         context = context,
                         requestCode = 401,
-                        action = AturDuitWidgetSupport.LAUNCH_REMINDERS
+                        action = AturDuitWidgetSupport.LAUNCH_DEBTS
                     )
                 )
 

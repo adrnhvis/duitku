@@ -77,6 +77,13 @@ enum class AiProviderPreset(
         apiFormat = AiApiFormat.OPENAI_COMPATIBLE,
         keyPlaceholder = "sk-or-...",
         modelPlaceholder = "google/gemini-2.5-flash"
+    ),
+    LOCAL(
+        label = "Lokal HTTP",
+        baseUrl = "http://127.0.0.1:11434/v1",
+        apiFormat = AiApiFormat.OPENAI_COMPATIBLE,
+        keyPlaceholder = "Opsional untuk http://",
+        modelPlaceholder = "llama3.2"
     )
 }
 
@@ -111,11 +118,16 @@ data class AiConfig(
 
     fun resolvedModelId(): String = selectedModelId.trim()
 
+    val isLocalHttpEndpoint: Boolean
+        get() = normalizedBaseUrl.startsWith("http://", ignoreCase = true)
+
     val isConfigured: Boolean
-        get() = hasCustomApiKey && normalizedBaseUrl.isNotBlank() && resolvedModelId().isNotEmpty()
+        get() = normalizedBaseUrl.isNotBlank() &&
+            resolvedModelId().isNotEmpty() &&
+            (hasCustomApiKey || isLocalHttpEndpoint)
 
     fun summaryBadgeLabel(): String {
-        if (!hasCustomApiKey) {
+        if (!hasCustomApiKey && !isLocalHttpEndpoint) {
             return "API Key belum diisi • Atur di Konfigurasi AI"
         }
         val model = resolvedModelId()
@@ -131,24 +143,50 @@ data class AiConfig(
         const val DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
         fun normalizeBaseUrl(rawUrl: String): String {
-            var clean = rawUrl.trim()
-            while (clean.endsWith('/')) {
-                clean = clean.dropLast(1)
-            }
+            var clean = rawUrl.trim().substringBefore('#').trim()
             if (clean.isEmpty()) return ""
+
+            val queryIdx = clean.indexOf('?')
+            if (queryIdx >= 0) {
+                val beforeQuery = clean.substring(0, queryIdx).trimEnd('/')
+                val lowerBefore = beforeQuery.lowercase()
+                val hasKnownEndpointSuffix = lowerBefore.endsWith("/models") ||
+                    lowerBefore.endsWith("/chat/completions") ||
+                    lowerBefore.endsWith("/completions") ||
+                    lowerBefore.endsWith("/messages") ||
+                    lowerBefore.endsWith("/responses") ||
+                    lowerBefore.endsWith(":generatecontent") ||
+                    lowerBefore.endsWith(":streamgeneratecontent")
+                if (hasKnownEndpointSuffix || "key=" in clean.substring(queryIdx).lowercase()) {
+                    clean = beforeQuery
+                }
+            }
+
+            clean = clean.trimEnd('/')
+            if (clean.isEmpty()) return ""
+
+            // Strip accidental Gemini :generateContent or :streamGenerateContent full path
+            val geminiActionRegex = Regex("""/models/[^/]+:(?:stream)?generatecontent$""", RegexOption.IGNORE_CASE)
+            clean = clean.replace(geminiActionRegex, "").trimEnd('/')
 
             // Strip accidental full-endpoint suffixes if pasted by user
             val endpointSuffixes = listOf(
                 "/chat/completions",
                 "/completions",
                 "/messages",
+                "/responses",
                 "/models"
             )
-            val lower = clean.lowercase()
-            for (suffix in endpointSuffixes) {
-                if (lower.endsWith(suffix)) {
-                    clean = clean.dropLast(suffix.length).trimEnd('/')
-                    break
+            var changed = true
+            while (changed) {
+                changed = false
+                val lower = clean.lowercase()
+                for (suffix in endpointSuffixes) {
+                    if (lower.endsWith(suffix)) {
+                        clean = clean.dropLast(suffix.length).trimEnd('/')
+                        changed = true
+                        break
+                    }
                 }
             }
             return clean
@@ -183,6 +221,7 @@ data class AiConfig(
             if (configuredFormat != AiApiFormat.AUTO) return configuredFormat
             val lower = baseUrl.trim().lowercase()
             return when {
+                "/openai" in lower -> AiApiFormat.OPENAI_COMPATIBLE
                 "anthropic.com" in lower -> AiApiFormat.ANTHROPIC_CLAUDE
                 "generativelanguage.googleapis.com" in lower -> AiApiFormat.GEMINI
                 "aiplatform.googleapis.com" in lower -> AiApiFormat.GEMINI

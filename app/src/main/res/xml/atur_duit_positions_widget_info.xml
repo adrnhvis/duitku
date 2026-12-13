@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:description="@string/widget_positions_desc"
     android:initialLayout="@layout/widget_atur_duit_positions"
-    android:minHeight="190dp"
+    android:minHeight="200dp"
     android:minResizeHeight="140dp"
     android:minResizeWidth="220dp"
     android:minWidth="250dp"
@@ -10,4 +11,5 @@
     android:targetCellHeight="3"
     android:targetCellWidth="4"
     android:updatePeriodMillis="1800000"
-    android:widgetCategory="home_screen" />
+    android:widgetCategory="home_screen"
+    tools:targetApi="s" />
